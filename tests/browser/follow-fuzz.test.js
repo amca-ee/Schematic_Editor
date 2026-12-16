@@ -1,16 +1,16 @@
 // The wires that follow, fuzzed: random selections of the examples (parts, Graphics, wires, texts; one to four), and
 // sequences of changes on them without a fresh drawing in between: nudges near and far, turns, mirrors, sizes, and
 // drags with the mouse turned or mirrored on the way (pointer events in the page). After each change: nothing that was
-// connected comes apart; nets join only where something moved lands (a pin on a pin, or on a wire that passes there
-// and did before); no wire is left with fewer than two points, a point twice in a row or a new diagonal; one undo step
-// gives the drawing before and redo the drawing after; nothing throws. A fixed seed, so a failure can be replayed.
-// (Other seeds still find rare faults of the routing, a new wire over a moved part's other pin or a corner left on a
-// wire's middle: about one change in 700.)
+// connected comes apart; nets join only where something moved lands (a pin on a pin, or on wiring that passes there
+// and did before, under its old id or not); no wire is left with fewer than two points, a point twice in a row, a
+// new diagonal or a new place where it turns back on itself; one undo step gives the drawing before and redo the drawing after; nothing throws. A fixed seed, so a
+// failure can be replayed. (Faults other seeds found are kept as cases in follow-cases.test.js.)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
+const { installFollowJudge } = require('./_follow-judge');
 
 const URL_ = pathToFileURL(path.join(__dirname, '..', '..', 'web', 'index.html')).href + '?offline';
 const SEED = 1, SEQUENCES = 12, CHANGES = 5;
@@ -27,33 +27,7 @@ function fuzz([exId, seed, NSEQ, NOPS]) {
   let s = seed >>> 0;
   const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const pick = a => a[Math.floor(rnd() * a.length)];
-  const touch = (P, p) => {
-    const n = P.length;
-    if (same(P[0], p) || same(P[n - 1], p)) return 'end';
-    for (let i = 1; i < n - 1; i++) if (same(P[i], p)) return 'corner';
-    for (let i = 0; i < n - 1; i++) if (M.onSegment(p, P[i], P[i + 1])) return 'mid';
-    return null;
-  };
-  function nets(doc) {
-    const wires = doc.items.filter(i => i.t === 'wire'), pins = [];
-    for (const it of doc.items) if (M.pinned(it)) M.pinsOf(doc, it).forEach((p, k) => pins.push({ id: it.id + ':' + k, item: it.id, p }));
-    const parent = new Map();
-    const add = x => { if (!parent.has(x)) parent.set(x, x); };
-    const find = x => { while (parent.get(x) !== x) x = parent.get(x); return x; };
-    const uni = (a, b) => { add(a); add(b); const x = find(a), y = find(b); if (x !== y) parent.set(x, y); };
-    for (const q of pins) { add('p' + q.id); for (const w of wires) if (touch(w.pts, q.p)) uni('p' + q.id, 'w' + w.id); }
-    for (const q of pins) for (const r of pins) if (q !== r && same(q.p, r.p)) uni('p' + q.id, 'p' + r.id);
-    for (const w of wires) {
-      add('w' + w.id);
-      w.pts.forEach((p, i) => {
-        const end = i === 0 || i === w.pts.length - 1;
-        for (const o of wires) { if (o === w) continue; const t = touch(o.pts, p); if (t && (end || t !== 'mid')) uni('w' + w.id, 'w' + o.id); }
-      });
-    }
-    const net = new Map();
-    for (const k of parent.keys()) net.set(k, find(k));
-    return { pins, net };
-  }
+  const J = window.FollowJudge;
   const ex = E.examples().find(x => x.id === exId);
   const svg = document.getElementById('canvas');
   svg.setPointerCapture = () => {}; svg.hasPointerCapture = () => false; svg.releasePointerCapture = () => {};
@@ -83,8 +57,7 @@ function fuzz([exId, seed, NSEQ, NOPS]) {
         : ['d', [Math.round(rnd() * 16 - 8), Math.round(rnd() * 16 - 8)], rnd() < 0.6 ? pick(['r', 'R', 'h', 'v']) : null, rnd() < 0.3 ? pick(['r', 'R', 'h', 'v']) : null];
       kinds[op[0]] = (kinds[op[0]] || 0) + 1;
       cur = `${exId} seq${q} op${o} sel ${sel.join(',')} ${JSON.stringify(op)}`;
-      const before = JSON.stringify(E.doc), a = nets(E.doc);
-      const wiresBefore = new Map(E.doc.items.filter(i => i.t === 'wire').map(w => [w.id, w.pts.map(p => p.slice())]));
+      const before = JSON.stringify(E.doc), s0 = J.before(E.doc), wiresBefore = s0.wires;
       const h0 = E.hist.length;
       E.select(sel);
       const t0 = performance.now();
@@ -118,53 +91,25 @@ function fuzz([exId, seed, NSEQ, NOPS]) {
       } catch (e) { bad.err.push(`${exId} ${JSON.stringify(op)}: ${e && e.message}`); }
       times.push(performance.now() - t0);
       ops++;
-      const after = JSON.stringify(E.doc), moved = new Set(E.sel);
+      // a sizing moves no wire, selected or not
+      const after = JSON.stringify(E.doc), moved = new Set([...E.sel].filter(id => { const it = M.byId(E.doc, id); return !(op[0] === 's' && it && it.t === 'wire'); }));
       const tag = `${exId} seq${q} op${o} sel ${[...moved].join(',')} ${JSON.stringify(op)}`;
       // a press on a pin draws a wire from it: the user's wiring, not a move
       if (op[0] === 'd' && !moved.size && E.doc.items.some(i => i.t === 'wire' && !wiresBefore.has(i.id))) { kinds.drew = (kinds.drew || 0) + 1; continue; }
       // geometry: no wire without two points, none with a point twice in a row, no new diagonal (the sheet's own
-      // diamonds have some; a wire moved whole keeps its)
+      // diamonds have some; a wire moved whole keeps its), no new place where it runs back along the line it came
       const diag = P => { let n = 0; for (let i = 0; i + 1 < P.length; i++) if (P[i][0] !== P[i + 1][0] && P[i][1] !== P[i + 1][1]) n++; return n; };
+      const back = P => { let n = 0; for (let i = 1; i + 1 < P.length; i++) { const u = [P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]], v = [P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]]; if (u[0] * v[1] - u[1] * v[0] === 0 && u[0] * v[0] + u[1] * v[1] < 0) n++; } return n; };
       for (const w of E.doc.items.filter(i => i.t === 'wire')) {
         const P = w.pts, P0 = wiresBefore.get(w.id);
         if (P.length < 2) bad.geom.push(`${tag}: wire ${w.id} has ${P.length} points`);
         for (let i = 0; i + 1 < P.length; i++) if (same(P[i], P[i + 1])) { bad.geom.push(`${tag}: wire ${w.id} repeats ${P[i]}`); break; }
         if (diag(P) > (P0 ? diag(P0) : 0)) bad.geom.push(`${tag}: wire ${w.id} diagonal ${JSON.stringify(P0)} -> ${JSON.stringify(P)}`);
+        if (back(P) > (P0 ? back(P0) : 0)) bad.geom.push(`${tag}: wire ${w.id} turns back ${JSON.stringify(P0)} -> ${JSON.stringify(P)}`);
       }
-      // nets: joined only where something moved lands
-      const b = nets(E.doc), now = new Map(E.doc.items.filter(i => i.t === 'wire').map(w => [w.id, w]));
-      const parent = new Map();
-      const find = x => { if (!parent.has(x)) parent.set(x, x); while (parent.get(x) !== x) x = parent.get(x); return x; };
-      const uni = (x, y) => { parent.set(find(x), find(y)); };
-      // the engine never moves a pin: two pins that meet now and did not before were placed so (by a move, or by parts
-      // sized each about its own origin); a moved pin on a wire that passes there and did before (a wire selected but
-      // not moved, as in a sizing, too)
-      const pinAt = new Map(a.pins.map(x => [x.id, x.p]));
-      for (const q2 of b.pins) {
-        const own = a.net.get('p' + q2.id);
-        for (const o2 of b.pins) if (o2 !== q2 && same(o2.p, q2.p) && !(pinAt.has(q2.id) && pinAt.has(o2.id) && same(pinAt.get(q2.id), pinAt.get(o2.id)))) uni(own, a.net.get('p' + o2.id));
-        if (!moved.has(q2.item)) continue;
-        for (const [id, P] of wiresBefore) { const w = now.get(id); if (w && touch(P, q2.p) && touch(w.pts, q2.p) && (!moved.has(id) || JSON.stringify(P) === JSON.stringify(w.pts))) uni(own, a.net.get('w' + id)); }
-      }
-      for (const id of moved) {
-        const w = now.get(id);
-        if (!w || !a.net.has('w' + id)) continue;
-        const own = a.net.get('w' + id);
-        for (const o2 of b.pins) if (!moved.has(o2.item) && touch(w.pts, o2.p)) uni(own, a.net.get('p' + o2.id));
-        for (const [id2, P] of wiresBefore) {
-          const w2 = now.get(id2);
-          if (moved.has(id2) || !w2) continue;
-          const ends = [w.pts[0], w.pts[w.pts.length - 1]], ends2 = [w2.pts[0], w2.pts[w2.pts.length - 1]];
-          if (ends.some(p => touch(P, p) && touch(w2.pts, p)) || ends2.some(p => touch(w.pts, p) && same(p, P[0]) || same(p, P[P.length - 1]))) uni(own, a.net.get('w' + id2));
-        }
-      }
-      const ids = a.pins.map(x => x.id).filter(id => b.net.has('p' + id));
-      let split = 0, unexplained = 0; const ex1 = [];
-      for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
-        const x = a.net.get('p' + ids[i]) === a.net.get('p' + ids[j]), y = b.net.get('p' + ids[i]) === b.net.get('p' + ids[j]);
-        if (x && !y) { split++; if (ex1.length < 2) ex1.push(`${ids[i]}|${ids[j]} apart`); }
-        if (!x && y && find(a.net.get('p' + ids[i])) !== find(a.net.get('p' + ids[j]))) { unexplained++; if (ex1.length < 2) ex1.push(`${ids[i]}|${ids[j]} joined`); }
-      }
+      // nets: joined only where something moved lands (see _follow-judge.js)
+      const v = J.judge(s0, E.doc, moved), split = v.apart.length, unexplained = v.joined.length;
+      const ex1 = v.apart.slice(0, 2).map(x => x + ' apart').concat(v.joined.slice(0, 2).map(x => x + ' joined')).slice(0, 2);
       const what = () => { const ch = []; for (const it of JSON.parse(after).items) { const was = JSON.parse(before).items.find(i => i.id === it.id); if (JSON.stringify(was) !== JSON.stringify(it)) ch.push(it.t === 'wire' ? `${it.id} ${JSON.stringify(was && was.pts)} -> ${JSON.stringify(it.pts)}` : `${it.id} ${it.t} ${[was && was.x, was && was.y, was && was.r, was && was.m]} -> ${[it.x, it.y, it.r, it.m]}`); } for (const it of JSON.parse(before).items) if (!E.doc.items.some(i => i.id === it.id)) ch.push(`${it.id} gone`); return ch.join(' | '); };
       if (split) bad.split.push(`${tag}: ${split} ${ex1.join(' ')} :: ${what()}`);
       else if (unexplained) bad.merge.push(`${tag}: ${unexplained} ${ex1.join(' ')} :: ${what()}`);
@@ -189,6 +134,7 @@ test('random selections of every example, changed again and again: nothing comes
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(URL_);
   await page.waitForFunction(() => window.SE && SE.ed && SE.ed.doc && document.querySelectorAll('#groups .tile').length > 0);
+  await page.evaluate(installFollowJudge);
   const t0 = Date.now();
   const exIds = await page.evaluate(() => SE.ed.examples().map(e => e.id));
   let ops = 0;

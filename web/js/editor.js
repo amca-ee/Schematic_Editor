@@ -830,10 +830,47 @@
     const changes = (it, i) => to[i] > 0 && Math.abs(to[i] - (it.s || 1)) > 1e-9;
     if (!items.some(changes)) return;                     // each at that size already: nothing to do, no step
     if (!noCheckpoint) checkpoint();
-    items.forEach((it, i) => {
-      if (!changes(it, i)) return;
+    // each in turn, as each will be: the wire one moves keeps off where the ones after it go
+    const will = items.map((it, i) => { if (!changes(it, i)) return null; const c = SE.clone(it); if (Math.abs(to[i] - 1) < 1e-9) delete c.s; else c.s = to[i]; return c; });
+    // and none before one whose pin, or the wiring that follows it, is where a pin of it will be: it would come down on
+    // that while it is still there, and the wiring would keep the two joined when that one goes on (a ring of them: as
+    // selected)
+    // (the wiring that follows one: what follows it alone, and the wiring it holds with others, which moves only when
+    // they all have)
+    const left = items.map((it, i) => i).filter(i => changes(items[i], i)), oldAt = new Map(), wiring = new Map();
+    // (only what of it moves: the stretches' paths, not the wire beyond where they end; one alone waits for none)
+    const withPins = left.filter(j => M.pinned(items[j]));
+    const all = withPins.length > 1 ? M.followPlan(E.doc, withPins.map(j => items[j].id)) : null;
+    for (const j of withPins) {
+      const ps = M.pinsOf(E.doc, items[j]);
+      for (const p of ps) { const k = SE.key(p); if (!oldAt.has(k)) oldAt.set(k, []); oldAt.get(k).push(j); }
+      if (!all) continue;
+      const held = all.rig.filter(rc => rc.path.some(q => ps.some(p => SE.same(p, q)))).flatMap(rc => rc.wires);
+      const pj = M.followPlan(E.doc, [items[j].id]);
+      wiring.set(j, [...pj.chains.map(ch => ({ pts: ch.C })), ...pj.rigid, ...held]);
+    }
+    const onWiring = (p, ws) => ws.some(w => w.pts.some((q, n) => SE.same(q, p) || (n > 0 && M.onSegment(p, w.pts[n - 1], q))));
+    const waits = new Map(left.map(i => {
+      if (!M.pinned(will[i])) return [i, []];
+      const to = M.pinsOf(E.doc, will[i]);
+      const on = new Set(to.flatMap(p => oldAt.get(SE.key(p)) || []));
+      for (const [j, ws] of wiring) if (j !== i && to.some(p => onWiring(p, ws))) on.add(j);
+      on.delete(i);
+      return [i, [...on]];
+    }));
+    const order = [];
+    while (left.length) {
+      let k = left.findIndex(i => waits.get(i).every(j => !left.includes(j)));
+      if (k < 0) k = 0;
+      order.push(left.splice(k, 1)[0]);
+    }
+    // the nets as they are before any is sized: what one comes down on in its turn, where one after it still is, is
+    // no connection to keep when that one goes on
+    const was = order.length > 1 ? M.netsOf(E.doc) : null;
+    order.forEach((i, n) => {
+      const it = items[i];
       // nothing moves as a whole here: every wire on its pins follows, selected or not
-      const plan = M.pinned(it) ? M.followPlan(E.doc, [it.id]) : null;
+      const plan = M.pinned(it) ? M.followPlan(E.doc, [it.id], null, order.slice(n + 1).map(j => will[j]), was) : null;
       sizeTo(it, SE.clone(it), to[i], [it.x, it.y], plan);
     });
     changed('size');

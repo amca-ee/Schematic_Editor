@@ -237,7 +237,8 @@
 
   // The net of every wire ('w:' + id) and pin ('p:' + item id + ':' + k): a wire end or a pin connects to what lies
   // on its point (a pin, a wire's end, corner or segment); two corners on one point connect too (a dot is drawn).
-  function netsOf(doc) {
+  // apart (optional): (key, key, point's key) -> true where two things on one point do not connect (see followPlan).
+  function netsOf(doc, apart) {
     const parent = new Map();
     const find = k => { let r = k; while (parent.get(r) !== r) r = parent.get(r); while (k !== r) { const n = parent.get(k); parent.set(k, r); k = n; } return r; };
     const add = k => { if (!parent.has(k)) parent.set(k, k); };
@@ -251,16 +252,21 @@
       for (const e of ends(w)) probes.push([e, id]);
     }
     for (const it of doc.items) if (pinned(it)) pinsOf(doc, it).forEach((p, k) => { const id = 'p:' + it.id + ':' + k; add(id); put(p, id); probes.push([p, id]); });
-    for (const ids of at.values()) for (let i = 1; i < ids.length; i++) uni(ids[0], ids[i]);
+    for (const [k, ids] of at) for (let i = 1; i < ids.length; i++) {
+      if (!apart) uni(ids[0], ids[i]);
+      else for (let j = 0; j < i; j++) if (!apart(ids[i], ids[j], k)) uni(ids[i], ids[j]);
+    }
     const boxes = wires.map(w => bboxOf(w.pts));
     for (const [p, id] of probes) {
       wires.forEach((w, j) => {
         const b = boxes[j];
         if (p[0] < b[0] - 1e-6 || p[0] > b[2] + 1e-6 || p[1] < b[1] - 1e-6 || p[1] > b[3] + 1e-6) return;
-        for (let i = 0; i < w.pts.length - 1; i++) if (onSegment(p, w.pts[i], w.pts[i + 1])) { uni(id, 'w:' + w.id); break; }
+        for (let i = 0; i < w.pts.length - 1; i++) if (onSegment(p, w.pts[i], w.pts[i + 1])) { if (!apart || !apart(id, 'w:' + w.id, SE.key(p))) uni(id, 'w:' + w.id); break; }
       });
     }
-    return k => (parent.has(k) ? find(k) : k);
+    const net = k => (parent.has(k) ? find(k) : k);
+    net.has = k => parent.has(k);                      // a wire or pin of doc?
+    return net;
   }
 
   // How a wire touches point p: 'end', 'corner', 'mid' (inside a segment) or null.
@@ -323,11 +329,69 @@
 
   // map (optional): where the moving points will go, when that is known before (a turn, a mirror, a step of the keys);
   // with it the wires that need it are cut first (see cutWhereLanded), and which held wiring cannot move whole is
-  // decided then (see rigidRoutes).
-  function followPlan(doc, ids, map) {
+  // decided then (see rigidRoutes). ahead (optional): items as they will be after this step (others sized after it,
+  // say): new wire keeps off their pins and bodies there too. was (optional): the nets before a change made in steps
+  // began (netsOf then; several items sized one after the other, say).
+  function followPlan(doc, ids, map, ahead, was) {
     const moving = new Set(ids);
     const cuts = map ? cutWhereLanded(doc, moving, map) : [];
-    const netOf = netsOf(doc);
+    // a moving pin with a pin on it that was of another net before the change began: that one came down there in an
+    // earlier step, on its way, where this one was (and is to leave). That is no connection to keep: on that point only
+    // what was of one net then connects (a wire made since: see wasOf).
+    let landed = null;
+    if (was) {
+      const on = new Map();
+      // (an item sized later in this change is to leave its points too: what came down on it is no connection either)
+      const later = new Set((ahead || []).map(it => it.id));
+      for (const it of doc.items) if (pinned(it)) pinsOf(doc, it).forEach((p, k) => { const key = SE.key(p); if (!on.has(key)) on.set(key, []); on.get(key).push({ mov: moving.has(it.id) || later.has(it.id), net: was('p:' + it.id + ':' + k) }); });
+      // (and a pin on a point of a wire of another net then: it came down there in an earlier step, where that wiring is
+      // to leave now, held by what moves)
+      if (was.has) for (const it of doc.items) if (it.t === 'wire' && it.pts && was.has('w:' + it.id)) it.pts.forEach(p => { const key = SE.key(p); if (on.has(key)) on.get(key).push({ mov: false, wire: true, net: was('w:' + it.id) }); });
+      landed = new Set([...on].filter(([, l]) => l.some(a => (a.mov && l.some(b => !b.mov && b.net !== a.net)) || (a.wire && l.some(b => !b.wire && b.net !== a.net)))).map(([key]) => key));
+      // and a pin that stays on a wire of another net then that runs between moving pins (that wire moves whole: the
+      // pin came down on it in an earlier step, on its way)
+      if (was.has) {
+        const movAt = new Set();
+        for (const [key, l] of on) if (l.some(a => a.mov)) movAt.add(key);
+        for (const w of doc.items) {
+          if (w.t !== 'wire' || !w.pts || w.pts.length < 2 || !was.has('w:' + w.id) || !movAt.has(SE.key(w.pts[0])) || !movAt.has(SE.key(w.pts[w.pts.length - 1]))) continue;
+          for (const it of doc.items) if (pinned(it) && !moving.has(it.id)) pinsOf(doc, it).forEach((p, k) => {
+            if (was('p:' + it.id + ':' + k) !== was('w:' + w.id) && touchOf(w, p)) landed.add(SE.key(p));
+          });
+        }
+      }
+    }
+    // a wire made since (in an earlier step) was of the net of what it joins away from those points
+    // (a group of things away from those points holds one net then and the wires made since that join it: two things
+    // of known nets join only if they were of one net; a wire made since is of all the nets then of its group)
+    let wasOf = k => [was(k)];
+    if (landed && landed.size && was.has) {
+      const pre = netsOf(doc, (a, b, key) => (was.has(a) && was.has(b) ? was(a) !== was(b) : landed.has(key))), of = new Map();
+      const learn = id => { if (!was.has(id)) return; const g = pre(id); if (!of.has(g)) of.set(g, new Set()); of.get(g).add(was(id)); };
+      for (const it of doc.items) if (pinned(it)) pinsOf(doc, it).forEach((p, k) => learn('p:' + it.id + ':' + k));
+      for (const it of doc.items) if (it.t === 'wire') learn('w:' + it.id);
+      // (one with nothing known joined to it away from those points: of the nets then that are at each of its ends)
+      const endsOf = new Map();
+      const netsAt = p => {
+        const S = new Set();
+        for (const it of doc.items) {
+          if (pinned(it)) pinsOf(doc, it).forEach((q, k) => { if (same(q, p) && was.has('p:' + it.id + ':' + k)) S.add(was('p:' + it.id + ':' + k)); });
+          else if (it.t === 'wire' && it.pts && it.pts.length >= 2 && was.has('w:' + it.id) && touchOf(it, p)) S.add(was('w:' + it.id));
+        }
+        return S;
+      };
+      const byEnds = k => {
+        if (endsOf.has(k)) return endsOf.get(k);
+        const w = k.startsWith('w:') ? byId(doc, k.slice(2)) : null;
+        let out = [k];
+        if (w && w.pts && w.pts.length >= 2) { const A = netsAt(w.pts[0]), B = netsAt(w.pts[w.pts.length - 1]), I = [...A].filter(x => B.has(x)); if (I.length) out = I; }
+        endsOf.set(k, out);
+        return out;
+      };
+      wasOf = k => (was.has(k) ? [was(k)] : of.has(pre(k)) ? [...of.get(pre(k))] : byEnds(k));
+    }
+    // two things on such a point join when they were of one net then (a wire made since: one of its nets)
+    const netOf = netsOf(doc, landed && landed.size ? (a, b, key) => { if (!landed.has(key)) return false; const B = wasOf(b); return !wasOf(a).some(x => B.includes(x)); } : null);
     const wires = doc.items.filter(i => i.t === 'wire' && i.pts && i.pts.length >= 2);
     const pins = [];
     for (const it of doc.items) if (pinned(it)) pinsOf(doc, it).forEach((p, k) => pins.push({ p, it, k, net: netOf('p:' + it.id + ':' + k) }));
@@ -353,7 +417,8 @@
     const endPt = (w, e) => (e === 0 ? w.pts[0] : w.pts[w.pts.length - 1]);
     // a point is held when something on it moves and all else on it moves too or is a wire end that follows (as an end
     // of a wire that stays does, below: a junction on a moving pin goes along with it)
-    const held = (p, self) => { const t = touches(p, self); return t.some(isMoving) && t.every(x => isMoving(x) || (x.kind === 'end' && !x.w.locked)); };
+    // (what came down there on its way, of another net, counts for nothing: see landed)
+    const held = (p, self) => { const net = netOf('w:' + self.id), t = touches(p, self).filter(x => netOfX(x) === net); return t.some(isMoving) && t.every(x => isMoving(x) || (x.kind === 'end' && !x.w.locked)); };
     // the next wire through a joint where exactly two wire ends of the same look meet and nothing else
     const joint = (X, w, seen) => {
       const t = touches(X, w);
@@ -401,24 +466,35 @@
       if (!b.style && style) b.style = style;
     };
     const follow = [];
+    // the held wiring each held wire is part of (it may go its own way: around another net, say)
+    const runOf = new Map();
+    runs0.forEach((r, j) => r.wires.forEach(w => runOf.set(w, j)));
     for (const w of fixW) {
       const P = w.pts, n = P.length, net = netOf('w:' + w.id);
       for (let i = 0; i < n; i++) {
         const end = i === 0 || i === n - 1;
-        const t = touches(P[i], w).filter(x => joins(end ? 'end' : 'corner', x.kind));
+        // (what is on its point joins it, but for what came down there on its way: of another net, see landed)
+        const t = touches(P[i], w).filter(x => joins(end ? 'end' : 'corner', x.kind) && netOfX(x) === net);
         const mov = t.filter(isMoving);
         if (!mov.length) continue;
         // an end follows when all else on its point moves or is another wire's end (that follows too: a junction on a
-        // pin goes along with it); a pin, corner or middle of a wire that stays keeps it there
-        if (end && !w.locked && t.every(x => isMoving(x) || (x.kind === 'end' && !x.w.locked))) follow.push({ w, end: i === 0 ? 0 : 1, mover: mov[0] });
+        // pin goes along with it); a pin, corner or middle of a wire that stays keeps it there, and so do the middles or
+        // corners of moving wires that may go different ways (two held wirings, or one and wires the user moves: it
+        // joins them there, and new wire goes from it to each)
+        const ways = new Set(mov.filter(x => x.kind === 'mid' || x.kind === 'corner').map(x => (runOf.has(x.w) ? runOf.get(x.w) : -1)));
+        if (end && !w.locked && ways.size < 2 && t.every(x => isMoving(x) || (x.kind === 'end' && !x.w.locked))) follow.push({ w, end: i === 0 ? 0 : 1, mover: mov[0], movers: mov });
         else for (const x of mov) addBridge(P[i], net, x, w);
       }
-      for (let i = 0; i < n - 1; i++) {              // moving pins and wire ends inside a segment: a T that stays
-        for (const q of movPins) if (onSegment(q.p, P[i], P[i + 1])) addBridge(q.p, net, { kind: 'pin', pin: q }, w);
-        for (const o of movW) for (const e of ends(o)) if (onSegment(e, P[i], P[i + 1])) addBridge(e, net, { kind: 'end', w: o }, w);
+      // moving pins and wire ends inside a segment: a T that stays; but not where an end of this same wire lies too and
+      // follows them: the wire stays joined to them through that end, and a new wire from its middle there would be a
+      // second way to the same place, which starts where moved wiring of another net may now pass
+      const follows = p => follow.some(f => f.w === w && same(endPt(w, f.end), p));
+      for (let i = 0; i < n - 1; i++) {
+        for (const q of movPins) if (onSegment(q.p, P[i], P[i + 1]) && q.net === net && !follows(q.p)) addBridge(q.p, net, { kind: 'pin', pin: q }, w);
+        for (const o of movW) for (const e of ends(o)) if (onSegment(e, P[i], P[i + 1]) && netOf('w:' + o.id) === net && !follows(e)) addBridge(e, net, { kind: 'end', w: o }, w);
       }
     }
-    for (const q of fixPins) for (const x of touches(q.p, null)) if (isMoving(x)) addBridge(q.p, q.net, x, x.w || null);
+    for (const q of fixPins) for (const x of touches(q.p, null)) if (isMoving(x) && netOfX(x) === q.net) addBridge(q.p, q.net, x, x.w || null);
 
     // what a point of a wire must stay, for what stays attached there to stay connected: an end of the wire ('end':
     // the middle of another wire is there), a point of it ('corner': only other wires' corners are) or on it ('any')
@@ -498,8 +574,18 @@
       }
       const p0 = C[C.length - 1], m = C.length - 1;
       const mover = f.mover;
+      // bare: the point that stays is inside its wire, and what was attached there all moves (pins and wire ends only):
+      // nothing that stays needs the wire to reach it (see endsShort in followApplyIn)
+      const bare = far.i > 0 && far.i < n - 1 && touches(C[0], far.w).every(x => !joins('corner', x.kind) || (isMoving(x) && x.kind !== 'corner'));
       chains.push({
-        C, cover, rest, back, net: netOf('w:' + f.w.id), mover,
+        C, cover, rest, back, net: netOf('w:' + f.w.id), mover, bare,
+        // on the middle or a corner of a moving wire: that wire's path as it was (see stretchesOld)
+        onW: mover.w && (mover.kind === 'mid' || mover.kind === 'corner') ? mover.w.pts.map(p => p.slice()) : null,
+        // the other wires the user moves whose middle or corner is there too, which only this end joins to that wire
+        // there (a middle crossing it, or a corner on its middle): with their paths as they were. The end stays where
+        // it is only while they all still pass it, or they would come apart (see staysFor and Ts in followApplyIn)
+        also: f.movers.filter(x => x.w && x.w !== mover.w && !runOf.has(x.w) && (x.kind === 'mid' || x.kind === 'corner') && !(x.kind === 'corner' && mover.kind === 'corner'))
+          .map(x => ({ w: x.w, pts: x.w.pts.map(p => p.slice()) })),
         wires: [...seen], dirP0: m > 0 ? axisDir(vsub(C[m - 1], p0)) : null,
         lead: mover.kind === 'pin' ? { it: mover.pin.it, k: mover.pin.k } : null,
       });
@@ -525,13 +611,15 @@
     }
     // the held wiring as paths (its wires joined end to end), with the points where other moving things attach to
     // it (split): where it cannot move whole, each part between two of them is routed between where they go
+    const rigidSet = new Set(rigid);
     const rig = runs0.map(({ wires: ws, from }) => {
-      const own = new Set(ws), path = [], ranges = [], split = new Map(), lead = new Map();
+      const own = new Set(ws), path = [], ranges = [], split = new Map(), lead = new Map(), held = new Map();
       const other = x => isMoving(x) && !own.has(x.w);
       const multi = p => bridgeList.some(b => same(b.at, p) && b.movers.some(x => x.w && !own.has(x.w)));
       const mark = (i, t) => {     // t: the moving things there; a corner of another moving wire keeps it a corner
         const k = t.some(x => x.kind === 'corner') ? 'corner' : 'any';
         split.set(i, split.get(i) === 'corner' ? 'corner' : k);
+        held.set(i, (held.get(i) || []).concat(t));
         const q = t.find(x => x.kind === 'pin');
         if (q && !lead.has(i)) lead.set(i, { it: q.pin.it, k: q.pin.k });
       };
@@ -563,7 +651,19 @@
         ranges.push([a, path.length - 1]);
       });
       const at = [...split.keys()].sort((u, v) => u - v);
-      return { wires: ws, from, path, ranges, split: at, req: at.map(i => split.get(i)), lead, net: netOf('w:' + ws[0].id) };
+      // free: a joint held by other held wiring only (no pin, no wire the user moves), whose place is the engine's
+      const free = at.map(i => { const t = held.get(i) || []; return t.length > 0 && t.every(x => x.w && rigidSet.has(x.w)); });
+      // along: at an end of the held wiring, the one wire the user moves whose middle or corner is there (with held
+      // wiring only besides): the end may slide along that wire, joined to it anywhere on it (null: none)
+      const along = at.map(i => {
+        if (i !== 0 && i !== path.length - 1) return null;
+        const t = held.get(i) || [], mw = t.filter(x => x.w && !rigidSet.has(x.w));
+        return mw.length === 1 && (mw[0].kind === 'mid' || mw[0].kind === 'corner') && t.every(x => x.w) ? mw[0].w : null;
+      });
+      // keeps: a moving pin there, or a wire the user moves that joins the wiring there (any of it at an end of the
+      // wiring; its end or corner inside): the joint stays where that goes; else nothing that moves holds it there
+      const keeps = at.map(i => { const end = i === 0 || i === path.length - 1; return (held.get(i) || []).some(x => x.kind === 'pin' || (x.w && !rigidSet.has(x.w) && (end || x.kind === 'end' || x.kind === 'corner'))); });
+      return { wires: ws, from, path, ranges, split: at, req: at.map(i => split.get(i)), lead, free, along, keeps, net: netOf('w:' + ws[0].id) };
     });
     const isBody = i => i.t === 'part' || (i.t === 'shape' && pinned(i));
     const plan = {
@@ -571,17 +671,34 @@
       movPins: movPins.map(q => ({ p: q.p, net: q.net })),
       cutCand: map ? [] : throughOf(doc, moving, pins.map(q => ({ p: q.p, net: q.net, moving: moving.has(q.it.id) }))),
       movItems: doc.items.filter(i => moving.has(i.id) && i.t !== 'wire'), movW,
-      fixPins: fixPins.map(q => ({ p: q.p, net: q.net })),
-      fixBodies: doc.items.filter(i => !moving.has(i.id) && isBody(i)).map(i => bodyOf(doc, i, false)),
+      fixPins: fixPins.map(q => ({ p: q.p, net: q.net })).concat(...(ahead || []).filter(pinned).map(it => pinsOf(doc, it).map((p, k) => ({ p, net: netOf('p:' + it.id + ':' + k) })))),
+      fixBodies: doc.items.filter(i => !moving.has(i.id) && isBody(i)).concat((ahead || []).filter(isBody)).map(i => bodyOf(doc, i, false)),
       staticWires: fixW.filter(w => !touched.has(w)).map(w => ({ pts: w.pts, net: netOf('w:' + w.id), bb: wbox.get(w), fixed: true, w })),
       added: [], removed: [],
+      // the points where the pins of items sized after this step are now (they leave them in their own step)
+      laterAt: new Set((ahead || []).filter(pinned).flatMap(it => { const o = byId(doc, it.id); return o ? pinsOf(doc, o).map(p => SE.key(p)) : []; })),
     };
-    // with the map known now, which held wiring cannot move whole is decided now (the moving items are not moved yet)
-    if (map && rig.length) plan.decided = { map, routes: rigidRoutes(plan, map, obstacles(doc, plan, map, true)) };
+    // with the map known now, which held wiring cannot move whole is decided now (the moving items are not moved yet;
+    // the nets they join where they come down count as one, as when it is decided in followApply)
+    if (map && rig.length) {
+      const ob = obstacles(doc, plan, map, true);
+      joinedNets = landingsOf(ob, plan);
+      try { plan.decided = { map, routes: rigidRoutes(plan, map, ob) }; } finally { joinedNets = null; }
+    }
     return plan;
   }
 
   // ---- routing new wire
+  // The nets that the move being followed joins itself, where it puts a pin (or an end of a wire it moves) on another
+  // net (null: none), and the points where it does (.at): new wire counts them as one there (set while followApply
+  // runs). Anywhere else they are still two: new wire that touched one of them there would join them itself, and that
+  // join would stay when the part is moved off again.
+  let joinedNets = null;
+  // Are nets a and b two for what touches at point p (no p: anywhere)?
+  const otherNet = (a, b, p) => a !== b && !(joinedNets !== null && !!p && joinedNets.has(a) && joinedNets.get(a) === joinedNets.get(b) && joinedNets.at.has(SE.key(p)));
+  // Are nets a and b two but joined by the move (somewhere)? Then only what joins them by the net rule (an end on the
+  // other, a corner on a corner) joins them anew: a corner on the other's middle, or a run whose ends are such, does not.
+  const joinedBy = (a, b) => a !== b && joinedNets !== null && joinedNets.has(a) && joinedNets.get(a) === joinedNets.get(b);
   function bboxOf(P) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of P) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
@@ -877,22 +994,24 @@
   const inBody = (p, B) => p[0] > B.b[0] + 0.05 && p[0] < B.b[2] - 0.05 && p[1] > B.b[1] + 0.05 && p[1] < B.b[3] - 0.05;
   const onLine = (P, p) => P.some(q => same(q, p)) || P.some((q, i) => i < P.length - 1 && onClosed(p, q, P[i + 1]));
   const isCornerOf = (P, x) => { for (let i = 1; i < P.length - 1; i++) if (same(P[i], x)) return true; return false; };
+  // The ends of the run where segments a-b and c-d lie along one another (where the two wires join, if they do).
+  const runEnds = (a, b, c, d) => [a, b, c, d].filter(p => onClosed(p, a, b) && onClosed(p, c, d));
   // What wire o adds to the cost of path R of net `net` (segs: its segments, bb: its box): add(x, tag) for each touch.
   function wireTerms(R, segs, bb, net, o, add) {
     if (!bbHit(bb, o.bb, 1e-6)) return;
-    const A = R[0], T = R[R.length - 1], P = o.pts, other = o.net !== net, seen = [];
+    const A = R[0], T = R[R.length - 1], P = o.pts, seen = [];
     for (let j = 0; j < P.length - 1; j++) {
       const c = P[j], d = P[j + 1];
       if (same(c, d)) continue;
       for (const [a, b] of segs) {
         const m = meet(a, b, c, d);
         if (!m) continue;
-        if (m.len) { add(other ? 1000 : 3 * m.len, other ? 'SHORT along' : 'along own'); continue; }
+        if (m.len) { const jb = joinedBy(o.net, net), other = runEnds(a, b, c, d).some(p => (!jb || same(p, A) || same(p, T) || same(p, P[0]) || same(p, P[P.length - 1]) || (isCornerOf(R, p) && isCornerOf(P, p))) && otherNet(o.net, net, p)); add(other ? 1000 : 3 * m.len, other ? 'SHORT along' : 'along own'); continue; }
         const X = m.x;
         if (seen.length) { const fx = SE.f(X[0]), fy = SE.f(X[1]); if (seen.some(x => SE.f(x[0]) === fx && SE.f(x[1]) === fy)) continue; }
         seen.push(X);
         if (same(X, A) || same(X, T)) continue;
-        const oEnd = same(X, P[0]) || same(X, P[P.length - 1]), oCorner = !oEnd && isCornerOf(P, X), rCorner = isCornerOf(R, X);
+        const oEnd = same(X, P[0]) || same(X, P[P.length - 1]), oCorner = !oEnd && isCornerOf(P, X), rCorner = isCornerOf(R, X), other = (oEnd || (oCorner && rCorner) || !joinedBy(o.net, net)) && otherNet(o.net, net, X);
         if (oEnd || (oCorner && rCorner)) add(other ? 1000 : 2, other ? 'SHORT end' : 'own end');
         else if (oCorner || rCorner) add(other ? 1000 : 3, other ? 'SHORT corner' : 'own corner');
         else add(1.5, 'crossing');
@@ -964,8 +1083,8 @@
     if (midTerms) for (let j = 0, i = 0; j < midEnds.length; j++) { for (; i < midEnds[j]; i++) add(midTerms[i]); if (cost > bound) return cost; }
     for (const q of nearSegs(ob, 'pins', boxes, 1e-6)) {
       if (q.p[0] < bb[0] - 1e-6 || q.p[0] > bb[2] + 1e-6 || q.p[1] < bb[1] - 1e-6 || q.p[1] > bb[3] + 1e-6) continue;
-      if (same(q.p, A) || same(q.p, T) || (q.stay && q.net === net)) continue;
-      if (segs.some(([a, b]) => onClosed(q.p, a, b))) { add(q.net !== net ? 1000 : 6, q.net !== net ? 'SHORT pin' : 'own pin'); if (cost > bound) return cost; }
+      if (same(q.p, A) || same(q.p, T) || (q.stay && !otherNet(q.net, net, q.p))) continue;
+      if (segs.some(([a, b]) => onClosed(q.p, a, b))) { const x = otherNet(q.net, net, q.p); add(x ? 1000 : 6, x ? 'SHORT pin' : 'own pin'); if (cost > bound) return cost; }
     }
     for (const o of nearSegs(ob, 'wires', boxes, 1e-6)) {
       wireTerms(R, segs, bb, net, o, add);
@@ -982,40 +1101,46 @@
     const A = R[0], T = R[R.length - 1], bb = bboxOf(R);
     const isCorner = (P, x) => { for (let i = 1; i < P.length - 1; i++) if (same(P[i], x)) return true; return false; };
     for (const q of near(ob, 'pins', bb, 1e-6)) {
-      if (q.net === net || q.p[0] < bb[0] - 1e-6 || q.p[0] > bb[2] + 1e-6 || q.p[1] < bb[1] - 1e-6 || q.p[1] > bb[3] + 1e-6) continue;
+      if (!otherNet(q.net, net, q.p) || q.p[0] < bb[0] - 1e-6 || q.p[0] > bb[2] + 1e-6 || q.p[1] < bb[1] - 1e-6 || q.p[1] > bb[3] + 1e-6) continue;
       if (same(q.p, A) || same(q.p, T)) continue;
       if (segs.some(([a, b]) => onClosed(q.p, a, b))) return true;
     }
     for (const o of near(ob, 'wires', bb, 1e-6)) {
-      if (o.net === net || !bbHit(bb, o.bb, 1e-6)) continue;
+      if (!otherNet(o.net, net) || !bbHit(bb, o.bb, 1e-6)) continue;
       const P = o.pts;
       for (let j = 0; j < P.length - 1; j++) {
         if (same(P[j], P[j + 1])) continue;
         for (const [a, b] of segs) {
           const m = meet(a, b, P[j], P[j + 1]);
           if (!m) continue;
-          if (m.len) return true;
+          if (m.len) { const jb = joinedBy(o.net, net); if (runEnds(a, b, P[j], P[j + 1]).some(p => (!jb || same(p, A) || same(p, T) || same(p, P[0]) || same(p, P[P.length - 1]) || (isCorner(R, p) && isCorner(P, p))) && otherNet(o.net, net, p))) return true; continue; }
           const X = m.x;
           if (same(X, A) || same(X, T)) continue;
-          if (same(X, P[0]) || same(X, P[P.length - 1]) || isCorner(P, X) || isCorner(R, X)) return true;
+          const xEnd = same(X, P[0]) || same(X, P[P.length - 1]);
+          if ((xEnd || isCorner(P, X) || isCorner(R, X)) && (xEnd || (isCorner(P, X) && isCorner(R, X)) || !joinedBy(o.net, net)) && otherNet(o.net, net, X)) return true;
         }
       }
     }
     return false;
   }
-  // Is point p free for the end of a new wire of net `net`: no pin or wire of another net on it?
-  function freeAt(p, net, ob) {
+  // Is point p free for the end of a new wire of net `net`: no pin or wire of another net on it? joined (optional):
+  // what is of a net the move joins with this one (somewhere) does not count.
+  function freeAt(p, net, ob, joined) {
+    const other = n => otherNet(n, net, p) && !(joined && joinedBy(n, net));
     const bb = [p[0], p[1], p[0], p[1]];
-    for (const q of near(ob, 'pins', bb, 1e-6)) if (q.net !== net && same(q.p, p)) return false;
+    for (const q of near(ob, 'pins', bb, 1e-6)) if (other(q.net) && same(q.p, p)) return false;
     for (const o of near(ob, 'wires', bb, 1e-6)) {
-      if (o.net === net || p[0] < o.bb[0] - 1e-6 || p[0] > o.bb[2] + 1e-6 || p[1] < o.bb[1] - 1e-6 || p[1] > o.bb[3] + 1e-6) continue;
+      if (!other(o.net) || p[0] < o.bb[0] - 1e-6 || p[0] > o.bb[2] + 1e-6 || p[1] < o.bb[1] - 1e-6 || p[1] > o.bb[3] + 1e-6) continue;
       if (onLine(o.pts, p)) return false;
     }
     return true;
   }
   // Where on path W (a moved wire) a new wire of net `net` ends: m0 (where the point it was on went) when that is
-  // free, else the free point of W on the grid nearest to it (m0 when there is none).
-  function attachPoint(W, m0, net, ob) {
+  // free, else the free point of W on the grid nearest to it (m0 when there is none). also (optional): the paths of
+  // other moved wires the end joins to W there, which it must stay on too, or they come apart: the free point on them
+  // all nearest to m0; where none is free, the nearest one where what is of another net is of a net the move joins
+  // with this one anyway (the end joins no nets there that are not one already); else as without them.
+  function attachPoint(W, m0, net, ob, also) {
     const cand = [];
     if (onLine(W, m0)) cand.push(m0);
     for (let i = 0; i < W.length; i++) {
@@ -1030,11 +1155,17 @@
     }
     const dist = p => Math.abs(p[0] - m0[0]) + Math.abs(p[1] - m0[1]);
     cand.sort((p, q) => dist(p) - dist(q));
+    if (also && also.length) {
+      const onAll = p => also.every(P => onLine(P, p));
+      for (const joined of [false, true]) for (const p of cand) if (onAll(p) && freeAt(p, net, ob, joined)) return p.slice();
+    }
     for (const p of cand) if (freeAt(p, net, ob)) return p.slice();
     return m0;
   }
   // Does the path C[0..d] + tail go back over itself somewhere from C[d - 1] on? back: the way { d, l } from C[0]
-  // along what stays of its wire, and how far a path that leaves that way must go (not as far: it goes back over it).
+  // along what stays of its wire, and how far a path that leaves that way must go (not as far: it goes back over it);
+  // back.t: the way the wiring goes on from the path's end (a part of held wiring): a path that comes in along it
+  // goes back over it there.
   function turnsBack(C, d, tail, back) {
     // the points C[d - 1], C[d], then tail, without repeats (as dedupe): does one step go back along the one before?
     const k0 = d > 0 ? 2 : 1, n = k0 + tail.length;
@@ -1056,7 +1187,136 @@
       const v = [sx - fx, sy - fy], u = axisDir(v);
       if (u && u[0] === back.d[0] && u[1] === back.d[1] && Math.abs(v[0]) + Math.abs(v[1]) < back.l - 1e-9) return true;
     }
+    // the old path may go back on itself before C[d] (where two of its wires met, one back along the other): kept past
+    // there, the path (as simplify leaves it) goes straight from C[0] to the last point of its first line, and that
+    // may be the way back where the old path did not leave so
+    if (d > 1 && back && back.d) {
+      const x0 = C[0][0], y0 = C[0][1];
+      let ax = -1, ex = x0, ey = y0, u0 = null;          // ax: the first line runs along x (0) or y (1); e: its last point
+      for (let i = 1; i <= d + tail.length; i++) {
+        const p = i <= d ? C[i] : tail[i - d - 1];
+        if (Math.abs(p[0] - ex) < 1e-6 && Math.abs(p[1] - ey) < 1e-6) continue;
+        if (ax < 0) {
+          ax = Math.abs(p[1] - y0) < 1e-9 ? 0 : Math.abs(p[0] - x0) < 1e-9 ? 1 : 2;
+          if (ax === 2) break;
+          u0 = axisDir([p[0] - x0, p[1] - y0]);
+        } else if (ax === 0 ? Math.abs(p[1] - y0) >= 1e-9 : Math.abs(p[0] - x0) >= 1e-9) break;
+        ex = p[0]; ey = p[1];
+      }
+      const v = [ex - x0, ey - y0], u = ax < 2 ? axisDir(v) : null;
+      if (u && u[0] === back.d[0] && u[1] === back.d[1] && !(u0[0] === u[0] && u0[1] === u[1]) && Math.abs(v[0]) + Math.abs(v[1]) < back.l - 1e-9) return true;
+    }
+    if (back && back.t && prev === (back.t[0] > 0 ? 2 : back.t[0] < 0 ? 1 : back.t[1] > 0 ? 4 : 3)) return true;
     return false;
+  }
+  // When every path the candidates give touches another net: a path from A to T on the grid of whole steps (of half
+  // steps, step 0.5) and of the lines through what is near (for points between them) within margin of their box, that
+  // touches no pin or wire of another net (it may cross a wire straight, as that does not join it): no point on a pin,
+  // on an end or corner of such a wire, no run along one and no turn on one. The fewest bends, then the shortest, out
+  // of bodies where it can (as pathCost weighs them). null: there is none within the margin. back (optional, see
+  // turnsBack): it does not leave A the way back.d, nor come into T against back.t.
+  const MAZE_CELLS = 400000;                 // a window bigger than this is not searched (memory, and time on each step of a drag)
+  function mazeRoute(A, T, net, ob, margin, step, back) {
+    const bb0 = bboxOf([A, T]);
+    const win = [Math.floor(bb0[0]) - margin, Math.floor(bb0[1]) - margin, Math.ceil(bb0[2]) + margin, Math.ceil(bb0[3]) + margin];
+    const inWin = p => p[0] >= win[0] - 1e-9 && p[0] <= win[2] + 1e-9 && p[1] >= win[1] - 1e-9 && p[1] <= win[3] + 1e-9;
+    const pins = near(ob, 'pins', win, 0).filter(q => otherNet(q.net, net, q.p) && inWin(q.p));
+    const wires = near(ob, 'wires', win, 0).filter(o => otherNet(o.net, net) && bbHit(o.bb, win, 0));
+    const bodies = near(ob, 'bodies', win, 0).filter(B => bbHit(B.b, win, 0));
+    const xset = new Set([A[0], T[0]]), yset = new Set([A[1], T[1]]);
+    for (let x = win[0]; x <= win[2]; x += step || 1) xset.add(x);
+    for (let y = win[1]; y <= win[3]; y += step || 1) yset.add(y);
+    for (const q of pins) { xset.add(q.p[0]); yset.add(q.p[1]); }
+    for (const o of wires) for (const p of o.pts) if (inWin(p)) { xset.add(p[0]); yset.add(p[1]); }
+    const xs = [...xset].filter(x => x >= win[0] - 1e-9 && x <= win[2] + 1e-9).sort((a, b) => a - b);
+    const ys = [...yset].filter(y => y >= win[1] - 1e-9 && y <= win[3] + 1e-9).sort((a, b) => a - b);
+    const nx = xs.length, ny = ys.length, N = nx * ny;
+    if (N > MAZE_CELLS) return null;
+    const ix = v => { let lo = 0, hi = nx - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (Math.abs(xs[m] - v) < 1e-9) return m; if (xs[m] < v) lo = m + 1; else hi = m - 1; } return -1; };
+    const iy = v => { let lo = 0, hi = ny - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (Math.abs(ys[m] - v) < 1e-9) return m; if (ys[m] < v) lo = m + 1; else hi = m - 1; } return -1; };
+    const cell = (i, j) => i * ny + j;
+    const a = cell(ix(A[0]), iy(A[1])), t = cell(ix(T[0]), iy(T[1]));
+    const blocked = new Uint8Array(N), noTurn = new Uint8Array(N), hRun = new Uint8Array(N), vRun = new Uint8Array(N);   // hRun[c]: the step from c to x + 1 runs along one
+    for (const q of pins) { const i = ix(q.p[0]), j = iy(q.p[1]); if (i >= 0 && j >= 0) blocked[cell(i, j)] = 1; }
+    for (const o of wires) {
+      // (a wire of a net the move joins with this one is of this net at the points where the move joins them, as pathCost
+      // has it, and of another net elsewhere: the end the path goes to may lie on that wire, every way into it along it)
+      const two = joinedNets === null ? () => true : (x, y) => otherNet(o.net, net, [x, y]);
+      const P = o.pts;
+      for (const p of P) { const i = ix(p[0]), j = iy(p[1]); if (i >= 0 && j >= 0 && two(p[0], p[1])) blocked[cell(i, j)] = 1; }
+      for (let k = 0; k + 1 < P.length; k++) {
+        const p = P[k], q = P[k + 1];
+        if (isH(p, q)) {
+          const j = iy(p[1]); if (j < 0) continue;
+          const lo = Math.min(p[0], q[0]), hi = Math.max(p[0], q[0]);
+          for (let i = 0; i < nx; i++) {
+            if (xs[i] > lo + 1e-9 && xs[i] < hi - 1e-9 && two(xs[i], p[1])) noTurn[cell(i, j)] = 1;
+            if (i + 1 < nx && xs[i] >= lo - 1e-9 && xs[i + 1] <= hi + 1e-9 && (two(xs[i], p[1]) || two(xs[i + 1], p[1]))) hRun[cell(i, j)] = 1;
+          }
+        } else if (isV(p, q)) {
+          const i = ix(p[0]); if (i < 0) continue;
+          const lo = Math.min(p[1], q[1]), hi = Math.max(p[1], q[1]);
+          for (let j = 0; j < ny; j++) {
+            if (ys[j] > lo + 1e-9 && ys[j] < hi - 1e-9 && two(p[0], ys[j])) noTurn[cell(i, j)] = 1;
+            if (j + 1 < ny && ys[j] >= lo - 1e-9 && ys[j + 1] <= hi + 1e-9 && (two(p[0], ys[j]) || two(p[0], ys[j + 1]))) vRun[cell(i, j)] = 1;
+          }
+        } else {                                          // slanted: no turn on it either (pathCost counts one)
+          const x0 = Math.min(p[0], q[0]), x1 = Math.max(p[0], q[0]), y0 = Math.min(p[1], q[1]), y1 = Math.max(p[1], q[1]);
+          for (let i = 0; i < nx; i++) if (xs[i] >= x0 - 1e-9 && xs[i] <= x1 + 1e-9) for (let j = 0; j < ny; j++) {
+            if (ys[j] < y0 - 1e-9 || ys[j] > y1 + 1e-9) continue;
+            if (Math.abs((xs[i] - p[0]) * (q[1] - p[1]) - (ys[j] - p[1]) * (q[0] - p[0])) < 1e-6 && two(xs[i], ys[j])) noTurn[cell(i, j)] = 1;
+          }
+        }
+      }
+    }
+    blocked[a] = 0; blocked[t] = 0;
+    // the ways it may not leave A by and come into T by (0 +x, 1 -x, 2 +y, 3 -y; -1: none)
+    const dirOf = v => (v[0] > 0 ? 0 : v[0] < 0 ? 1 : v[1] > 0 ? 2 : 3);
+    const noOut = back && back.d ? dirOf(back.d) : -1, noIn = back && back.t ? dirOf(back.t) ^ 1 : -1;
+    // what a step through bodies costs (its middle inside one), as pathCost weighs a body crossed: hBody[c] for the step
+    // from c to x + 1, vBody[c] to y + 1
+    const hBody = new Float32Array(N), vBody = new Float32Array(N);
+    const inside = (v, lo, hi) => v > lo + 0.05 && v < hi - 0.05;
+    const lb = (a, v) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; } return lo; };
+    for (const B of bodies) {
+      const c = B.moved ? 40 : 15, [b0, b1, b2, b3] = B.b;
+      const i1 = Math.min(nx, lb(xs, b2) + 1), j1 = Math.min(ny, lb(ys, b3) + 1);
+      for (let i = Math.max(0, lb(xs, b0) - 1); i < i1; i++) for (let j = Math.max(0, lb(ys, b1) - 1); j < j1; j++) {
+        if (i + 1 < nx && inside((xs[i] + xs[i + 1]) / 2, b0, b2) && inside(ys[j], b1, b3)) hBody[cell(i, j)] += c;
+        if (j + 1 < ny && inside(xs[i], b0, b2) && inside((ys[j] + ys[j + 1]) / 2, b1, b3)) vBody[cell(i, j)] += c;
+      }
+    }
+    // Dijkstra over (cell, the way it came in: 0 +x, 1 -x, 2 +y, 3 -y, 4 none)
+    const S = N * 5, dist = new Float64Array(S).fill(Infinity), prev = new Int32Array(S).fill(-1);
+    const heap = [], push = (d, s) => { heap.push([d, s]); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+    const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+    dist[a * 5 + 4] = 0; push(0, a * 5 + 4);
+    let end = -1;
+    while (heap.length) {
+      const [d, st] = pop();
+      if (d > dist[st]) continue;
+      const c = (st / 5) | 0, din = st % 5;
+      if (c === t) { end = st; break; }
+      const i = (c / ny) | 0, j = c % ny;
+      for (let dir = 0; dir < 4; dir++) {
+        if (din !== 4 && dir !== din) {
+          if ((din >> 1) === (dir >> 1)) continue;                  // no going back
+          if (c !== a && noTurn[c]) continue;                       // no turn on a wire of another net
+        }
+        const i2 = dir === 0 ? i + 1 : dir === 1 ? i - 1 : i, j2 = dir === 2 ? j + 1 : dir === 3 ? j - 1 : j;
+        if (i2 < 0 || i2 >= nx || j2 < 0 || j2 >= ny) continue;
+        const c2 = cell(i2, j2);
+        if (blocked[c2] || (c === a && din === 4 && dir === noOut) || (c2 === t && dir === noIn)) continue;
+        if (dir < 2 ? hRun[cell(Math.min(i, i2), j)] : vRun[cell(i, Math.min(j, j2))]) continue;    // along a wire of another net
+        const nd = d + (din !== 4 && dir !== din ? 1 : 0) + 0.05 * (Math.abs(xs[i2] - xs[i]) + Math.abs(ys[j2] - ys[j])) + (dir < 2 ? hBody[cell(Math.min(i, i2), j)] : vBody[cell(i, Math.min(j, j2))]);
+        const s2 = c2 * 5 + dir;
+        if (nd < dist[s2] - 1e-12) { dist[s2] = nd; prev[s2] = st; push(nd, s2); }
+      }
+    }
+    if (end < 0) return null;
+    const R = [];
+    for (let st = end; st >= 0; st = prev[st]) { const c = (st / 5) | 0; R.push([xs[(c / ny) | 0], ys[c % ny]]); }
+    return simplify(R.reverse());
   }
   // A hash of a path (and a number), to find it again.
   function pathHash(r, h) {
@@ -1153,9 +1413,10 @@
     const mainList = back => {
       const out = [], seen = new Map();
       routeCandidates(C, T, lanes, 0, back, (r, d, tail) => once(seen, out, r, r.length, null, d, tail, null));
+      const bq = back && back.t ? { d: back.d, l: back.l } : back;      // to Q: how it comes into T is seen with T, below
       for (const v of dirs) for (const k of [1, 2]) {
         const Q = [T[0] + v[0] * k, T[1] + v[1] * k];
-        routeCandidates(C, Q, lanes, 0, back, (r, d, tq) => {
+        routeCandidates(C, Q, lanes, 0, bq, (r, d, tq) => {
           const tail = tq.concat([T]);
           if (!turnsBack(C, d, tail, back)) onTo(seen, out, r, T, d, tail, null);
         });
@@ -1166,19 +1427,19 @@
     // hemmed in (every way so far shorts or crosses a body): leave the start, or the end of the old path, one or two
     // steps to a side first
     const hemList = (back, seen) => {
-      const out = [], m = C.length - 1;
+      const out = [], m = C.length - 1, bt = back && back.t ? { t: back.t } : undefined;
       for (const d of m > 0 ? [0, m] : [0]) for (const v of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const u = d > 0 ? axisDir(vsub(C[d], C[d - 1])) : null;
         if (u && u[0] === -v[0] && u[1] === -v[1]) continue;
         if (d === 0 && back && back.d && back.d[0] === v[0] && back.d[1] === v[1]) continue;
         for (const k of [1, 2]) {
           const E = [C[d][0] + v[0] * k, C[d][1] + v[1] * k], C2 = C.slice(0, d + 1).concat([E]);
-          routeCandidates(C2, T, lanes, d + 1, undefined, (r, dd, tail) => once(seen, out, r, r.length, null, d, tail, E));
+          routeCandidates(C2, T, lanes, d + 1, bt, (r, dd, tail) => once(seen, out, r, r.length, null, d, tail, E));
           for (const w of dirs) {
             const Q = [T[0] + w[0], T[1] + w[1]];
             routeCandidates(C2, Q, lanes, d + 1, undefined, (r, dd, tq) => {
               const tail = tq.concat([T]);
-              if (!turnsBack(C2, dd, tail)) onTo(seen, out, r, T, d, tail, E);
+              if (!turnsBack(C2, dd, tail, bt)) onTo(seen, out, r, T, d, tail, E);
             });
           }
         }
@@ -1247,6 +1508,22 @@
     search(back);
     if (!best && back) search(null);         // no other way at all: back over what stays, then
     if (!best) best = { r: simplify(C.concat([T.slice()])), d: C.length - 1, tail: [T.slice()], k: Infinity };
+    // every way so far touches another net: the grid, wider if need be; then the grid of half steps, as a pin with
+    // things of other nets on the four points next to it can be left only between them (the way back over what
+    // stays counts as one of those things: a path that turns back on itself is taken only where there is no other)
+    if (best.k >= 1000) {
+      const take = (R, k) => { const bb = bboxOf(R); best = { r: R, d: 0, tail: R.slice(1).map(p => p.slice()), k }; region = region ? [Math.min(region[0], bb[0]), Math.min(region[1], bb[1]), Math.max(region[2], bb[2]), Math.max(region[3], bb[3])] : bb; };
+      let turned = null;                       // the first path found that turns back on itself, for want of another
+      for (const [margin, step] of [[4, 1], [12, 1], [4, 0.5], [12, 0.5]]) {
+        let R = mazeRoute(C[0], T, net, ob, margin, step);
+        if (R && R.length >= 2 && back && turnsBack([C[0]], 0, R.slice(1), back)) { turned = turned || R; R = mazeRoute(C[0], T, net, ob, margin, step, back); }
+        if (!R || R.length < 2) continue;
+        const k = pathCost(R, net, ob, { allowT, C, bb: bboxOf(R) });
+        if (k < best.k) take(R, k);
+        if (k < 1000) break;
+      }
+      if (best.k >= 1000 && turned) { const k = pathCost(turned, net, ob, { allowT, C, bb: bboxOf(turned) }); if (k < best.k) take(turned, k); }
+    }
     best.region = region;        // where it looked
     return best;
   }
@@ -1287,11 +1564,13 @@
     }
     if (whole) for (const c of plan.cuts.slice().reverse()) { c.w.pts = c.pts.map(p => p.slice()); doc.items = doc.items.filter(i => i !== c.w2); }
   }
-  // What does not move during the plan's gesture, made once: fixed pins and the points where stretches stay, fixed
-  // bodies, wires that stay and what the stretched ones keep (in buckets).
+  // What does not move during the plan's gesture, made once: fixed pins and the points where stretches stay (end: the
+  // stretched wire ends there, and that end stays), fixed bodies, wires that stay and what the stretched ones keep (in
+  // buckets).
   function baseOf(plan) {
     if (plan.base) return plan.base;
-    const pins = plan.fixPins.concat(plan.chains.map(ch => ({ p: ch.C[0], net: ch.net, stay: true })));
+    const endOf = ch => ch.cover[0].x === 0 || ch.cover[0].x === plan.augOf(ch.cover[0].w).pts.length - 1;
+    const pins = plan.fixPins.concat(plan.chains.map(ch => ({ p: ch.C[0], net: ch.net, stay: true, end: endOf(ch) })));
     const wires = plan.staticWires.slice();
     for (const [w, k] of plan.keptOf) if (k) { const P = plan.augOf(w).pts.slice(k[0], k[1] + 1); if (P.length >= 2) wires.push({ pts: P, net: plan.netOf('w:' + w.id), bb: bboxOf(P), fixed: true, w }); }
     plan.base = { pins: bucketsOf(pins, q => [q.p[0], q.p[1], q.p[0], q.p[1]]), bodies: bucketsOf(plan.fixBodies, B => B.b), wires: bucketsOf(wires, o => o.bb) };
@@ -1316,23 +1595,73 @@
   }
   // The held wiring moved whole, as obstacles: [chain][wire].
   const rigidWhole = (plan, map) => plan.rig.map(rc => rc.wires.map(w => { const P = plan.touched.get(w).pts.map(p => map(p)); return { pts: P, net: rc.net, bb: bboxOf(P), moving: true, w }; }));
+  // The stretches whose moving end stays where it is for map (they stay as they are; the others are routed after the
+  // held wiring, around it): the point does not move, or it is on the middle or a corner of a moving wire that still
+  // passes it, moved whole, and so do the other moving wires only this end joins to it there (as Ts in followApplyIn
+  // decides).
+  const staysFor = (ch, map) => { const p0 = ch.C[ch.C.length - 1]; return same(map(p0), p0) || (!!ch.onW && [ch.onW].concat(ch.also.map(x => x.pts)).every(P => onLine(P.map(p => map(p)), p0))); };
+  const stretchesOld = (plan, map) => plan.chains.filter(ch => staysFor(ch, map)).map(ch => ({ pts: ch.C, net: ch.net, bb: bboxOf(ch.C), fixed: true, piece: true }));
   // Which parts of the held wiring cannot move whole for map, as they would touch another net there: [chain][part]
   // (the parts between its split points). ob: the obstacles but the held wiring.
   function rigidRoutes(plan, map, ob) {
     const whole = rigidWhole(plan, map);
     return plan.rig.map((rc, c) => {
-      const P = rc.path.map(p => map(p)), o = { base: ob.base, pins: ob.pins, bodies: [], wires: ob.wires.concat(...whole.filter((_, j) => j !== c)) };
+      const P = rc.path.map(p => map(p)), o = { base: ob.base, pins: ob.pins, bodies: [], wires: ob.wires.concat(stretchesOld(plan, map), ...whole.filter((_, j) => j !== c)) };
       const out = [];
       for (let j = 0; j + 1 < rc.split.length; j++) out.push(touchesOther(P.slice(rc.split[j], rc.split[j + 1] + 1), rc.net, o));
       return out;
     });
   }
+  // The nets the moving things join where they come down (see joinedNets), for the obstacles ob0 (moved): a moving pin
+  // on a pin or wire that stays; an end of a moving wire on a pin or wire that stays (as netsOf joins them: not on the
+  // inside of a slanted segment); what stays on a moving wire: a pin, the end of a wire that stays as it is (or of a
+  // stretched wire where its stretch stays), or its corner on the moving wire's corner. Two moving pins meet after a
+  // move only where they met before: one net already.
+  // With them (.at) the points where they do, and where a moving pin or a point of a moving wire comes down on the old
+  // path of one of the plan's stretches, of a net joined with its own so: the stretch may keep that path there. Where
+  // the pins of an item sized later in this change still are (plan.laterAt), nothing is joined: they leave there.
+  function landingsOf(ob0, plan) {
+    const root = new Map(), where = new Set();
+    const find = x => { while (root.get(x) !== x) x = root.get(x); return x; };
+    const uni = (a, b, p) => { if (a === b) return; where.add(SE.key(p)); if (!root.has(a)) root.set(a, a); if (!root.has(b)) root.set(b, b); const x = find(a), y = find(b); if (x !== y) root.set(x, y); };
+    const mov = ob0.pins.filter(q => q.moving), at = p => [p[0], p[1], p[0], p[1]];
+    const onFixed = (p, net) => {
+      if (plan.laterAt.has(SE.key(p))) return;
+      for (const r of inBuckets(ob0.base.pins, at(p), 1e-6)) if (same(r.p, p)) uni(net, r.net, p);
+      for (const o of inBuckets(ob0.base.wires, at(p), 1e-6)) if (touchOf(o, p)) uni(net, o.net, p);
+    };
+    for (const q of mov) onFixed(q.p, q.net);
+    for (const o of ob0.wires) if (o.moving) for (const p of [o.pts[0], o.pts[o.pts.length - 1]]) onFixed(p, o.net);
+    // (not the points where stretches stay, nor what is kept of a stretched wire: those are no pins or ends that stay;
+    // but where the stretched wire ends at the point that stays, that end stays there, and joins the moving wire)
+    for (const o of ob0.wires) if (o.moving) {
+      for (const r of inBuckets(ob0.base.pins, o.bb, 1e-6)) if ((!r.stay || r.end) && touchOf(o, r.p)) uni(o.net, r.net, r.p);
+      for (const f of inBuckets(ob0.base.wires, o.bb, 1e-6)) {
+        if (!f.w || f.pts !== f.w.pts) continue;
+        for (const e of [f.pts[0], f.pts[f.pts.length - 1]]) if (touchOf(o, e)) uni(o.net, f.net, e);
+        o.pts.forEach((p, i) => { if (i > 0 && i < o.pts.length - 1 && touchOf(f, p) === 'corner') uni(o.net, f.net, p); });
+      }
+    }
+    if (!root.size) return null;
+    const one = (a, b) => a !== b && root.has(a) && root.has(b) && find(a) === find(b);
+    const downs = mov.map(q => [q.p, q.net]);
+    for (const o of ob0.wires) if (o.moving) for (const p of o.pts) downs.push([p, o.net]);
+    for (const [p, net] of downs) if (plan.chains.some(ch => one(net, ch.net) && touchOf({ pts: ch.C }, p))) where.add(SE.key(p));
+    const out = new Map();
+    for (const k of root.keys()) out.set(k, find(k));
+    out.at = where;
+    return out;
+  }
   // Rebuilds the plan's wires for the moving items' new places (they are already moved): map(p) is where a point of
   // the moving items went.
   function followApply(doc, plan, map) {
     if (plan.doc !== doc) return plan;
+    try { return followApplyIn(doc, plan, map); } finally { joinedNets = null; }
+  }
+  function followApplyIn(doc, plan, map) {
     followRestore(doc, plan);                         // back to the drawing as it was
     const ob0 = obstacles(doc, plan, map);
+    joinedNets = landingsOf(ob0, plan);
     const base = ob0.base, pins = ob0.pins, bodies = ob0.bodies, wires = ob0.wires;
     const lin = (p, v) => (v ? axisDir(vsub(map([p[0] + v[0], p[1] + v[1]]), map(p))) : null);
     const leadOf = (L, p) => { if (!L) return null; const it = L.it; return leadDir(doc, it, pinsOf(doc, it)[L.k] || p); };
@@ -1340,25 +1669,92 @@
     // the points where moving things attach to it went, as a stretch is
     const finalOf = new Map();                        // a moving wire: the path it now has (for what attaches to it)
     for (const w of plan.movW) finalOf.set(w, w.pts);
+    const goneAt = new Map();                         // a held wire that is gone: the point its wiring shrank to
+    // a joint of held wiring held by other held wiring only (see rig.free) that would come down on another net goes to
+    // the nearest free point instead, for each held wire at it and for what goes to it; an end of held wiring on the
+    // middle or a corner of a wire the user moves (see rig.along), to the nearest free point of that wire
+    const sub = new Map();
     if (plan.rig.length) {
-      const dec = plan.decided && plan.decided.map === map ? plan.decided.routes : rigidRoutes(plan, map, ob0);
+      // the joints by point: each held wiring's say there (a joint may be one wiring's end and another's corner)
+      const at = new Map();
+      for (const rc of plan.rig) rc.split.forEach((i, s) => {
+        const k = SE.key(rc.path[i]);
+        if (!at.has(k)) at.set(k, { p: rc.path[i], net: rc.net, says: [] });
+        at.get(k).says.push(rc.free[s] ? 'free' : rc.along[s] || (rc.keeps[s] ? null : 'free'));
+      });
+      const chosen = [];                                 // the points chosen so far, as pins of their nets
+      const obX = { base, pins: pins.concat(chosen), bodies: [], wires: wires.concat(stretchesOld(plan, map), ...rigidWhole(plan, map)) };
+      const allBodies = near({ base, pins: [], bodies, wires: [] }, 'bodies', [-Infinity, -Infinity, Infinity, Infinity], 0);
+      const inBodyAt = p => allBodies.some(B => p[0] > B.b[0] + 0.05 && p[0] < B.b[2] - 0.05 && p[1] > B.b[1] + 0.05 && p[1] < B.b[3] - 0.05);
+      for (const [k, { p, net, says }] of at) {
+        // something there keeps the joint (a pin, a wire the user moves at a corner of it): no; a wire the user moves
+        // there: a point of that wire; else the nearest free point
+        if (says.some(x => x === null)) continue;
+        const X = map(p);
+        obX.pins = pins.concat(chosen);
+        if (freeAt(X, net, obX)) continue;
+        const along = says.find(x => x !== 'free');
+        let best = null;
+        if (along) { const Y = attachPoint(finalOf.get(along) || along.pts, X, net, obX); if (!same(Y, X)) best = Y; }
+        else for (let r = 1; r <= 4 && !best; r++) for (let dx = -r; dx <= r && !best; dx++) for (const dy of dx === -r || dx === r ? [0] : [r - Math.abs(dx), -(r - Math.abs(dx))]) {
+          const Y = [X[0] + dx, X[1] + (Math.abs(dx) === r ? 0 : dy)];
+          if (freeAt(Y, net, obX) && !inBodyAt(Y)) { best = Y; break; }
+        }
+        if (best) { sub.set(k, best); chosen.push({ p: best, net }); }
+      }
+    }
+    const subOf = p => sub.get(SE.key(p)) || null;
+    // where the new wire from a point that stays goes, to reach what moved off it (see the bridges): where the point
+    // went; but where a wire end was there and the joint of held wiring there went to another point (see sub), to that
+    // point: the held wiring meets there (the end, and held wiring that passed the point: it has a joint there too),
+    // and where the point went may lie on another net now
+    const awayOf = b => (b.movers.some(x => x.kind === 'end') && subOf(b.at)) || map(b.at);
+    if (plan.rig.length) {
+      const dec0 = plan.decided && plan.decided.map === map ? plan.decided.routes : rigidRoutes(plan, map, ob0);
+      // a part with a joint moved off its place cannot move whole
+      const dec = dec0.map((d, c) => d.map((x, j) => x || !!subOf(plan.rig[c].path[plan.rig[c].split[j]]) || !!subOf(plan.rig[c].path[plan.rig[c].split[j + 1]])));
       const mine = rigidWhole(plan, map);
       plan.rig.forEach((rc, c) => {
         const P = rc.path.map(p => map(p));
+        rc.split.forEach(i => { const Y = subOf(rc.path[i]); if (Y) P[i] = Y.slice(); });
         if (!dec[c].some(Boolean)) {
           rc.wires.forEach((w, k) => { w.pts = mine[c][k].pts; finalOf.set(w, P); });
           return;
         }
-        const ob = { base, pins, bodies, wires: wires.concat(...mine.filter((_, j) => j !== c)) };
+        const ob = { base, pins, bodies, wires: wires.concat(stretchesOld(plan, map), ...mine.filter((_, j) => j !== c)) };
         const out = rc.wires.map(() => []);
+        // the last point before p of path Q that is not p (keep: none)
+        const lastOff = (Q, p, keep) => { for (let i = Q.length - 1; i >= 0; i--) if (!same(Q[i], p)) return Q[i]; return keep; };
+        let prior = null;              // the point the wiring made so far comes into the next joint from (null: none)
         for (let j = 0; j + 1 < rc.split.length; j++) {
           const i0 = rc.split[j], i1 = rc.split[j + 1];
           if (!dec[c][j]) {
             rc.wires.forEach((w, k) => { const lo = Math.max(rc.ranges[k][0], i0), hi = Math.min(rc.ranges[k][1], i1); if (lo <= hi) out[k].push(...P.slice(lo, hi + 1)); });
+            prior = lastOff(P.slice(i0, i1 + 1), P[i1], prior);
             continue;
           }
           const Pm = P.slice(i0, i1 + 1), m = Pm.length - 1;
-          const F = bestRoute(Pm, Pm[m], rc.net, ob, [m > 0 ? axisDir(vsub(Pm[m - 1], Pm[m])) : null, leadOf(rc.lead.get(i1), Pm[m])].filter(Boolean)).r;
+          // from a joint moved off its place the old path is no guide (it would start slanted): from the joint alone
+          const s0 = !!subOf(rc.path[i0]), s1 = !!subOf(rc.path[i1]);
+          const Cm = s0 ? [Pm[0]] : s1 ? Pm.slice(0, Math.max(1, m)) : Pm;
+          const allow = [m > 0 && !s1 ? axisDir(vsub(Pm[m - 1], Pm[m])) : null, leadOf(rc.lead.get(i1), Pm[m])].filter(Boolean);
+          // the part goes on from the wiring made before it, and into the part after it when that moves whole: it
+          // leaves its first joint, and comes into its last, other ways than back along them, or the wire would turn
+          // back on itself there (where its old path leaves back along the wiring before, that is no guide either);
+          // only where every such way touches another net does it turn back
+          const u0 = prior ? axisDir(vsub(prior, Pm[0])) : null;
+          // (a part after it whose two joints both went to its last joint shrinks to that point: a wire along the
+          // wiring that both its ends held, say. The wiring goes on from there as the part after that goes)
+          let jn = j + 1;
+          while (jn + 1 < rc.split.length && dec[c][jn] && same(P[rc.split[jn + 1]], Pm[m])) jn++;
+          const nx = jn + 1 < rc.split.length && !dec[c][jn] ? P.slice(rc.split[jn] + 1, rc.split[jn + 1] + 1).find(p => !same(p, Pm[m])) : null;
+          const u1 = nx ? axisDir(vsub(nx, Pm[m])) : null;
+          const c1 = Cm.find(p => !same(p, Pm[0])), v1 = c1 ? axisDir(vsub(c1, Pm[0])) : null;
+          const bk = u0 || u1 ? { d: u0, l: Infinity, t: u1 } : null;
+          let R = bestRoute(u0 && v1 && u0[0] === v1[0] && u0[1] === v1[1] ? [Pm[0]] : Cm, Pm[m], rc.net, ob, allow, bk);
+          if (bk && R.k >= 1000) { const R2 = bestRoute(Cm, Pm[m], rc.net, ob, allow); if (R2.k < R.k) R = R2; }
+          const F = R.r;
+          prior = lastOff(F, Pm[m], prior);
           const k0 = rc.ranges.findIndex(([a, b]) => a <= i0 && i0 < b);
           out[k0].push(...F);
           rc.wires.forEach((w, k) => { if (k !== k0 && rc.ranges[k][0] < i1 && i1 < rc.ranges[k][1]) out[k].push(F[F.length - 1].slice()); });
@@ -1374,23 +1770,44 @@
         });
         const F = dedupe(full);
         for (const w of rc.wires) finalOf.set(w, F.length > 1 ? F : null);       // null: the held wiring is gone
+        // gone: it shrank to the one point where what held it went (a loop from a pin back to it, say); what was
+        // attached to it goes there
+        if (F.length < 2) for (const w of rc.wires) goneAt.set(w, F.length ? F[0] : (subOf(rc.path[rc.split[0] || 0]) || map(rc.path[rc.split[0] || 0])));
         mine[c] = rc.wires.filter(w => doc.items.includes(w)).map(w => ({ pts: w.pts, net: rc.net, bb: bboxOf(w.pts), moving: true, w }));
       });
       for (const list of mine) wires.push(...list);
     }
     const ob = { base, pins, bodies, wires };
-    const ops = new Map(), gone = new Set();
+    const ops = new Map(), gone = new Set(), cutsAt = new Map();
     const opFor = w => { if (!ops.has(w)) ops.set(w, {}); return ops.get(w); };
     // where each stretch goes: where its moving end went; on a moved wire's middle or corner, the same point while the
     // wire still passes it, else the point of the wire that went with it (or the nearest one with nothing of another
     // net on it)
     const reqOf = { pin: 'any', end: 'any', corner: 'corner', mid: 'end' };
-    const Ts = plan.chains.map(ch => {
+    // what the moving thing is at T, where the stretch goes: a pin or a wire's end, or the moved wire's corner or middle
+    // there now (which may not be what it was before: the point that went with it may have become another)
+    const Tk = new Array(plan.chains.length), onWs = [];
+    const Ts = plan.chains.map((ch, i) => {
       const p0 = ch.C[ch.C.length - 1], mv = ch.mover;
-      if (mv.kind !== 'mid' && mv.kind !== 'corner') return map(p0);
+      Tk[i] = mv.kind;
+      if (mv.kind !== 'mid' && mv.kind !== 'corner') return ((mv.kind === 'end' && subOf(p0)) || map(p0)).slice();
       const W = finalOf.has(mv.w) ? finalOf.get(mv.w) : mv.w.pts;
-      if (!W) return map(p0);                           // the wire it was on is gone: to where its point went
-      return onLine(W, p0) ? p0 : attachPoint(W, map(p0), ch.net, ob);
+      if (!W) { Tk[i] = 'end'; return (goneAt.get(mv.w) || map(p0)).slice(); }   // the wire it was on is gone: to where it shrank
+      if (!onLine(W, p0)) { onWs[i] = W; return null; }                         // a point of W: below
+      // another wire the user moves that only this end joined to W there has left the point: the end goes with them
+      // (they moved whole, as W did: where the point went is on them all; see attachPoint)
+      if (ch.also.some(x => !onLine(finalOf.has(x.w) ? finalOf.get(x.w) : x.w.pts, p0))) { onWs[i] = W; return null; }
+      Tk[i] = touchOf({ pts: W }, p0) || mv.kind;
+      return p0;
+    });
+    // a point found on a moved wire keeps off the stretches that stay as they are too (not among the obstacles yet: an
+    // end of new wire on one of another net would join it)
+    const obT = { base, pins, bodies, wires: wires.concat(plan.chains.filter((ch, i) => Ts[i] && same(Ts[i], ch.C[ch.C.length - 1])).map(ch => ({ pts: ch.C, net: ch.net, bb: bboxOf(ch.C), fixed: true, piece: true }))) };
+    onWs.forEach((W, i) => {
+      const ch = plan.chains[i];
+      // (and on the other wires the user moves that only this end joins to W there, as they are now)
+      Ts[i] = attachPoint(W, map(ch.C[ch.C.length - 1]), ch.net, obT, ch.also.map(x => (finalOf.has(x.w) ? finalOf.get(x.w) : x.w.pts)));
+      Tk[i] = touchOf({ pts: W }, Ts[i]) || ch.mover.kind;
     });
     // Each stretch is routed among the others: first against those routed so far and the old paths of the rest, then
     // once more against the others' new paths. Its wires (with their real ends) are what the others see.
@@ -1400,7 +1817,7 @@
       const out = [], C = ch.C;
       const k = r ? r.k : ch.cover.length;
       for (let j = 0; j < k; j++) out.push(C.slice(ch.cover[j].c0, ch.cover[j].c1 + 1));
-      if (r) out.push(simplify(C.slice(ch.cover[k].c0, r.best.d + 1).concat(r.best.tail)));
+      if (r) out.push(simplify((r.best.off ? [r.best.off] : C.slice(ch.cover[k].c0, r.best.d + 1)).concat(r.best.tail)));
       return out.filter(P => P.length >= 2).map(P => ({ pts: P, net: ch.net, bb: bboxOf(P), fixed: true, piece: true }));
     };
     // one list of pieces for the same points (found again: the same object), with the box of them all
@@ -1420,6 +1837,57 @@
     // the others (view: their pieces, by stretch) the same as before where a route looked (region), if anywhere
     const sameNear = (view, before, region) => !region || view.every((v, j) => !v || samePieces(v, before[j]) || !v.concat(before[j]).some(o => bbHit(o.bb, region, 1e-3)));
     const memo = plan.chains.map(() => []);           // the routes found for each stretch, with the others it saw
+    // would the wire of stretch ch, ending at the point that stays (C[0]), join wiring of another net there that its
+    // corner there does not: only corners were there, and something of another net is there now?
+    // (view: the other stretches as they lie now)
+    const endJoins = (ch, view) => plan.augOf(ch.cover[0].w).req[ch.cover[0].x] === 'corner' && !freeAt(ch.C[0], ch.net, { base, mid, pins: [], bodies: [], wires: [].concat(...view.filter(Boolean)) });
+    // the points of the wire after the point that stays, along what is kept of it (not another stretch's), up to T on
+    // it, where nothing is attached between that point and T (null: T is not so on it): what the wire gives up when it
+    // ends at T instead of at that point
+    const givenUp = (ch, T) => {
+      const cv = ch.cover[0], s = cv.side === 0 ? 1 : -1, k = plan.keptOf.get(cv.w), A = plan.augOf(cv.w), out = [];
+      if (!k || cv.x < k[0] || cv.x > k[1]) return null;
+      for (let i = cv.x; i + s >= k[0] && i + s <= k[1]; i += s) {
+        if (onClosed(T, A.pts[i], A.pts[i + s])) return out.concat([T.slice()]);
+        if (A.node[i + s]) return null;
+        out.push(A.pts[i + s].slice());
+      }
+      return null;
+    };
+    // the same where what was attached there all moved (ch.bare) and wiring of another net is there now: the wire need
+    // not reach that point, so it ends at T instead, where T is on the wire after that point with nothing attached
+    // between them (see givenUp: on the piece after that point, or further on; an end at that point would join that
+    // wiring all the same), and the new wire to what moved off that point starts from a free point of the wire (see the
+    // bridges), when that went off the part given up (and so did what a stretch from the wire's other end goes to: that
+    // one may reach it along the wire)
+    const endsShort = (ch, T) => {
+      const Q = ch.bare ? givenUp(ch, T) : null;
+      if (!Q) return false;
+      if (freeAt(ch.C[0], ch.net, { base, mid, pins: [], bodies: [], wires: [] })) return false;
+      const G = [ch.C[0]].concat(Q);
+      if (plan.chains.some((o, j) => o !== ch && o.cover[0].w === ch.cover[0].w && Ts[j] && !same(Ts[j], T) && onLine(G, Ts[j]))) return false;
+      return plan.bridges.every(b => {
+        if (!same(b.at, ch.C[0])) return true;
+        const X = awayOf(b);
+        return same(X, T) || !onLine(G, X);
+      });
+    };
+    // where what was attached at the point that stays all moved (ch.bare) and a corner of wiring of another net is on
+    // that point now (a moved wire's, say), a wire that turns there would join that wiring, and the routing does not
+    // see what is on the point a path starts from: the stretch starts from the free point of the piece after that point
+    // nearest to it instead (the old path then runs on from there through the point: the new path may leave it before
+    // the point, giving the point up, or after it), when what moved off the point did not go onto the piece between
+    // them; the new wire to that starts from a free point of the wire (see the bridges). null: from C[0]
+    const offAt = plan.chains.map(ch => {
+      const cv = ch.cover[0], j = cv.side === 0 ? cv.x + 1 : cv.x - 1, k = plan.keptOf.get(cv.w), p = ch.C[0];
+      if (!ch.bare || !k || Math.min(cv.x, j) < k[0] || Math.max(cv.x, j) > k[1]) return null;
+      const obS = { base, mid, pins: [], bodies: [], wires: [] };
+      if (!near(obS, 'wires', [p[0], p[1], p[0], p[1]], 1e-6).some(o => otherNet(o.net, ch.net, p) && isCornerOf(o.pts, p))) return null;
+      const B = plan.augOf(cv.w).pts[j], S = attachPoint([p, B], p, ch.net, obS), b = plan.bridges.find(x => same(x.at, p));
+      if (!b || same(S, p) || same(S, B)) return null;
+      const X = awayOf(b);
+      return same(X, S) || !onClosed(X, p, S) ? S : null;
+    });
     const routeAll = order => {
       const routes = new Array(N).fill(null), seen = new Array(N).fill(null);
       for (let pass = 0; pass < (N > 1 ? 2 : 1); pass++) {
@@ -1432,15 +1900,34 @@
           if (same(T, p0)) r = { still: true, pieces: oldPieces[i], region: null };
           else {
             let best;
-            if (same(T, C[0]) || onLine(ch.rest, T)) best = { d: 0, tail: [], r: [C[0]], k: 0, region: null };
+            // T on what stays of the wire beyond the point that stays: joined there already; where the two would not
+            // join so (the moved wire's corner or middle on that wire's middle), that wire is cut at T (two ends there).
+            // The wire then ends at the point that stays, where it went on before: where only corners met there (they
+            // join only each other) and wiring of another net passes it now, an end there would join that wiring, so
+            // the stretch is routed as any other (the point stays a point of the wire); where nothing that stays needs
+            // the point (see endsShort), the wire ends at T instead
+            if (same(T, C[0]) || (onLine(ch.rest, T) && !endJoins(ch, view) && !endsShort(ch, T))) best = { d: 0, tail: [], r: [C[0]], k: 0, region: null, cutAt: same(T, C[0]) || joins(Tk[i], touchOf({ pts: ch.rest }, T) || 'mid') ? null : T };
+            else if (onLine(ch.rest, T) && endsShort(ch, T)) { const Q = givenUp(ch, T); best = { d: 0, tail: Q, r: [C[0]].concat(Q), k: 0, region: null, cutAt: null, short: true }; }
             else {
               const e = memo[i].find(e => sameNear(view, e.view, e.best.region));
               if (e) best = e.best;
               else {
                 const others = [];
                 for (const v of view) if (v) others.push(...v);
-                caches[i].view = view;
-                best = bestRoute(C, T, ch.net, { base, mid, pins: [], bodies: [], wires: others }, [lin(p0, ch.dirP0), leadOf(ch.lead, T)].filter(Boolean), ch.back, caches[i]);
+                const S = offAt[i], ob = { base, mid, pins: [], bodies: [], wires: others }, allow = [lin(p0, ch.dirP0), leadOf(ch.lead, T)].filter(Boolean);
+                // a path that leaves the point that stays back along what stays of its wire, past its far end, takes
+                // that piece in: the wire then ends at the point. Where an end there would join wiring of another net
+                // that its corner there does not (see endJoins), no path may leave it that way, as if it went back over
+                // it (the paths tried then differ: kept apart)
+                const shut = !S && !!ch.back && endJoins(ch, view), cache = shut ? caches[i].shut || (caches[i].shut = {}) : caches[i];
+                cache.view = view;
+                if (!S) best = bestRoute(C, T, ch.net, ob, allow, shut ? { d: ch.back.d, l: Infinity } : ch.back, cache);
+                else {
+                  // (from S: a path that leaves the old path at S gives the point up; one that leaves it later passes it)
+                  const l = Math.abs(S[0] - C[0][0]) + Math.abs(S[1] - C[0][1]);
+                  const b = bestRoute([S].concat(C), T, ch.net, ob, allow, ch.back && { d: ch.back.d, l: ch.back.l - l }, caches[i]);
+                  best = b.d > 0 ? Object.assign({}, b, { d: b.d - 1 }) : Object.assign({}, b, { off: S });
+                }
                 memo[i].push({ view, best });
               }
             }
@@ -1462,15 +1949,53 @@
       const alt = routeAll([w].concat(plan.chains.map((ch, i) => i).filter(i => i !== w)));
       if (total(alt) < total(routes) - 1e-9) routes = alt;
     }
+    // where a stretch keeps two of its wires end to end (it leaves its old path past their joint), the joint stays: two
+    // wire ends there join whatever passes it, so where wiring of another net now passes it the stretch leaves the old
+    // path at the start of the first of those wires instead (one wire, no ends there; the same path)
+    for (let i = 0; i < N; i++) {
+      const ch = plan.chains[i], r = routes[i];
+      if (r.still || !r.best.d) continue;
+      const others = [];
+      routes.forEach((x, j) => { if (j !== i) others.push(...x.pieces); });
+      const obJ = { base, mid, pins: [], bodies: [], wires: others };
+      for (let j = 0; j < r.k; j++) {
+        const X = ch.C[ch.cover[j].c1];
+        if (freeAt(X, ch.net, obJ)) continue;
+        const d = ch.cover[j].c0, C = ch.C;
+        r.best = Object.assign({}, r.best, { d, tail: C.slice(d + 1, r.best.d + 1).map(p => p.slice()).concat(r.best.tail) });
+        r.k = coverAt(ch, d);
+        r.pieces = piecesOf(ch, r);
+        r.pieces.bb = r.pieces.length ? r.pieces.map(o => o.bb).reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]) : [Infinity, Infinity, -Infinity, -Infinity];
+        break;
+      }
+    }
     for (let i = 0; i < N; i++) {
       const ch = plan.chains[i], r = routes[i];
       wires.push(...r.pieces);
       if (r.still) continue;
       // the wires up to where the new path leaves the old one stay; that one takes the new path; the rest go
-      const cv = ch.cover[r.k], P = ch.C.slice(cv.c0, r.best.d + 1).concat(r.best.tail);
-      opFor(cv.w)[cv.side] = { x: cv.x, P, req: same(P[P.length - 1], Ts[i]) ? { p: Ts[i], kind: reqOf[ch.mover.kind] || 'any' } : null };
+      const cv = ch.cover[r.k], P = (r.best.off ? [r.best.off.slice()] : ch.C.slice(cv.c0, r.best.d + 1)).concat(r.best.tail);
+      // (a stretch that ends short gives up the point that stays: its wire ends at T; so does one that leaves the
+      // piece after that point before it: see offAt. Where T is further on, it gives up the points of the wire up to
+      // the piece T is on too: see givenUp)
+      const back = r.best.short ? r.best.tail.length - 1 : 0;
+      opFor(cv.w)[cv.side] = { x: cv.side === 0 ? cv.x + back : cv.x - back, P: P.slice(back), req: same(P[P.length - 1], Ts[i]) ? { p: Ts[i], kind: r.best.short ? 'end' : reqOf[Tk[i]] || 'any' } : null, short: !!r.best.short || !!r.best.off };
       for (let j = r.k + 1; j < ch.cover.length; j++) gone.add(ch.cover[j].w);
+      if (r.best.cutAt) { if (!cutsAt.has(cv.w)) cutsAt.set(cv.w, []); cutsAt.get(cv.w).push({ p: r.best.cutAt, id: ch.cutId || (ch.cutId = SE.uid ? SE.uid('w') : 'w' + i) }); }
     }
+    // the new wires from the points that stay are routed among these (the pins and bodies from their buckets)
+    const obB = { base, mid: { pins: mid.pins, bodies: mid.bodies, wires: bucketsOf([], o => o.bb) }, pins: [], bodies: [], wires };
+    // a point of wire w where only moving pins and wire ends were attached, which all leave it, while wiring of another
+    // net lies on it now: the new wire to them starts from the free point of w nearest to it (see the bridges below),
+    // so the point need not stay on w (where w can go on from it no other way, it would turn back on itself there).
+    // K: what w keeps of its old path. Where they went onto that, they are on w still, and the point stays; a part of
+    // the old path that a stretch gave up is no longer w's (where they went onto it, the new wire goes to them)
+    const leftAt = (w, p, K) => {
+      const b = plan.bridges.find(x => same(x.at, p));
+      if (!b || b.fixed.length !== 1 || b.fixed[0].w !== w || b.fixed[0].kind === 'end' || cutsAt.has(w) || !b.movers.every(x => x.kind === 'pin' || x.kind === 'end')) return false;
+      const T = awayOf(b);
+      return !same(T, b.at) && !onLine(K, T) && !freeAt(p, b.net, obB);
+    };
     for (const [w, op] of ops) {
       if (gone.has(w)) continue;
       const aug = plan.augOf(w), A = aug.pts, n = A.length;
@@ -1478,37 +2003,85 @@
       const pts = (op[0] ? op[0].P.slice().reverse() : [A[0]]).concat(A.slice(x0 + 1, x1), op[1] ? op[1].P : [A[n - 1]]);
       // the points where something stays attached stay on the wire, as they must (see reqAt), and so do the new ends
       // on what moved; the rest is tidied
-      const req = [];
-      for (let i = x0; i <= x1; i++) if (aug.req[i]) req.push({ p: A[i], kind: aug.req[i] });
+      // (a stretch that ends short gives up the point that stays: see endsShort)
+      const req = [], left = [], K = A.slice(x0, x1 + 1);
+      for (let i = x0; i <= x1; i++) {
+        if (!aug.req[i] || (op[0] && op[0].short && i === x0) || (op[1] && op[1].short && i === x1)) continue;
+        (leftAt(w, A[i], K) ? left : req).push({ p: A[i], kind: aug.req[i] });
+      }
       for (const s of [0, 1]) if (op[s] && op[s].req) req.push(op[s].req);
-      w.pts = tidy(pts, req);
+      w.pts = tidy(pts, req.concat(left));
+      // without the points left (see leftAt), if the new wires find a free point on it to start from
+      if (left.length) {
+        const Q = tidy(pts, req), net = plan.netOf('w:' + w.id);
+        if (Q.length >= 2 && left.every(r => onLine(Q, attachPoint(Q, r.p, net, obB)))) w.pts = Q;
+      }
       if (w.pts.length < 2) gone.add(w);
     }
+    // the wires cut where a stretch ends on their middle: the part beyond the cut is a wire of its own
+    for (const [w, list] of cutsAt) {
+      if (gone.has(w)) continue;
+      for (const { p, id } of list) {
+        const P = w.pts;
+        let k = -1;
+        for (let j = 1; j < P.length - 1 && k < 0; j++) if (same(P[j], p)) k = j;
+        let a, b;
+        if (k > 0) { a = P.slice(0, k + 1); b = P.slice(k); }
+        else for (let j = 0; j < P.length - 1 && !a; j++) if (onSegment(p, P[j], P[j + 1])) { a = P.slice(0, j + 1).concat([p.slice()]); b = [p.slice()].concat(P.slice(j + 1)); }
+        if (!a) continue;
+        w.pts = a.map(q => q.slice());
+        const w2 = Object.assign(JSON.parse(JSON.stringify(w)), { id, pts: b.map(q => q.slice()) });
+        doc.items.splice(doc.items.indexOf(w) + 1, 0, w2);
+        plan.added.push(w2);
+        wires.push({ pts: w2.pts, net: plan.netOf('w:' + w.id), bb: bboxOf(w2.pts), fixed: true, w: w2 });
+      }
+    }
     if (gone.size) { doc.items = doc.items.filter(i => !gone.has(i)); plan.removed.push(...gone); }
-    // new wires from the points that stay to where the moving things went (routed among the same, the pins and
-    // bodies from their buckets)
-    const obB = { base, mid: { pins: mid.pins, bodies: mid.bodies, wires: bucketsOf([], o => o.bb) }, pins: [], bodies: [], wires };
+    // new wires from the points that stay to where the moving things went (routed among obB)
     for (const b of plan.bridges) {
-      let T = map(b.at);
+      let T = awayOf(b).slice(), Tl = null;
       if (b.movers.every(x => x.kind === 'mid' || x.kind === 'corner')) {
-        // only moved wires were there: nothing to add while each still passes the point, joining what stays there;
-        // else the new wire goes to the point that went with it on the wire (or the nearest free one)
+        // only moved wires were there: nothing to add for one that still passes the point, joining what stays there;
+        // to each other a new wire goes, to the point that went with it on the wire (or the nearest free one)
         // (a held wiring that is gone passes nothing: the new wire goes to where the point went)
-        const Ws = [...new Set(b.movers.map(x => x.w))].map(w => (finalOf.has(w) ? finalOf.get(w) : w.pts)).filter(Boolean);
-        if (Ws.length && Ws.every(W => { const t = touchOf({ pts: W }, b.at); return t && (!b.fixed.length || b.fixed.some(f => joins(f.kind, t))); })) continue;
-        if (Ws.length === 1) T = attachPoint(Ws[0], T, b.net, ob);
+        // (the wires of one held wiring share its path: one path, counted once)
+        const Ws = [...new Set([...new Set(b.movers.map(x => x.w))].map(w => (finalOf.has(w) ? finalOf.get(w) : w.pts)))].filter(Boolean);
+        const away = Ws.filter(W => { const t = touchOf({ pts: W }, b.at); return !(t && (!b.fixed.length || b.fixed.some(f => joins(f.kind, t)))); });
+        if (Ws.length && !away.length) continue;
+        if (away.length) Tl = away.map(W => attachPoint(W, T, b.net, ob));
+        else { const g = b.movers.map(x => goneAt.get(x.w)).find(Boolean); if (g) T = g.slice(); }
       } else if (same(T, b.at)) continue;
-      // it slid along a wire of its net that stays: still on it, and so is what stays there
-      else if (near(ob, 'wires', bboxOf([T, b.at]), 1e-6).some(o => o.fixed && o.w && !o.piece && !o.bridge && o.net === b.net && onLine(o.pts, T) && onLine(o.pts, b.at) &&
-          b.fixed.every(f => f.w === o.w || joins(f.kind, touchOf(o, b.at))))) continue;
-      if (same(T, b.at)) continue;
-      const best = bestRoute([b.at.slice()], T, b.net, obB, [leadOf(b.lead, T)].filter(Boolean));
-      if (!best || best.r.length < 2) continue;
-      const w = { t: 'wire', id: b.id, pts: best.r };
-      if (b.style) { if (b.style.color) w.color = b.style.color; if (b.style.w) w.w = b.style.w; if (b.style.dash) w.dash = true; }
-      doc.items.push(w);
-      plan.added.push(w);
-      wires.push({ pts: w.pts, net: b.net, bb: bboxOf(w.pts), fixed: true, bridge: true });
+      // it slid along a wire of its net that stays: still on it, and so is what stays there (joined to that wire
+      // there, as the whole wire is now: what is kept of a stretched one may end there while the wire goes on; and as
+      // netsOf joins them: a point inside a slanted segment of it is on it, but not joined to it)
+      else if (near(ob, 'wires', bboxOf([T, b.at]), 1e-6).some(o => o.fixed && o.w && !o.piece && !o.bridge && !gone.has(o.w) && o.net === b.net && onLine(o.pts, T) && onLine(o.pts, b.at) &&
+          touchOf(o.w, T) && touchOf(o.w, b.at) && b.fixed.every(f => f.w === o.w || joins(f.kind, touchOf(o.w, b.at))))) continue;
+      // each point once (moved wires that went the same way meet there: one new wire joins them all)
+      const targets = (Tl || [T]).filter((p, k, a) => a.findIndex(q => same(q, p)) === k);
+      // where wiring of another net now lies on the point that stays (a moved wire passes it, which the corners or
+      // middles of the wires that stay there do not join, but an end of the new wire would), the new wire starts from
+      // the free point of a wire that stays there nearest to it instead: one start for the corners there (they join
+      // each other), one for each wire whose middle is there (it joins nothing else there)
+      let starts = [b.at];
+      if (b.fixed.length && b.fixed.every(f => f.w && (f.kind === 'corner' || f.kind === 'mid')) && !freeAt(b.at, b.net, obB)) {
+        const live = b.fixed.filter(f => !gone.has(f.w) && doc.items.includes(f.w)), cw = live.find(f => f.kind === 'corner');
+        const ws = [...new Set((cw ? [cw.w] : []).concat(live.filter(f => f.kind === 'mid').map(f => f.w)))];
+        if (ws.length) starts = ws.map(w => attachPoint(w.pts, b.at, b.net, obB));
+      }
+      // a new wire from the first start to each point, and from each other start to the first point
+      const legs = targets.map(T => [starts[0], T]).concat(starts.slice(1).map(A => [A, targets[0]]));
+      legs.forEach(([A, T], k) => {
+        if (same(T, b.at) || same(T, A)) return;
+        const best = bestRoute([A.slice()], T, b.net, obB, [leadOf(b.lead, T)].filter(Boolean));
+        if (!best || best.r.length < 2) return;
+        // the same id at every step of a drag (the first new wire has the bridge's)
+        const id = k === 0 ? b.id : ((b.more || (b.more = []))[k] || (b.more[k] = SE.uid ? SE.uid('w') : b.id + '-' + k));
+        const w = { t: 'wire', id, pts: best.r };
+        if (b.style) { if (b.style.color) w.color = b.style.color; if (b.style.w) w.w = b.style.w; if (b.style.dash) w.dash = true; }
+        doc.items.push(w);
+        plan.added.push(w);
+        wires.push({ pts: w.pts, net: b.net, bb: bboxOf(w.pts), fixed: true, bridge: true });
+      });
     }
     return plan;
   }
