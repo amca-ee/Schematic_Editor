@@ -1,0 +1,10 @@
+# Amca brand folder: licensed fonts (Programme, AMCA Reckless), a purchase receipt, wallpapers.
+# Never commit it; the logos the editor offers are in web/js/logos.js.
+Amca Brand Assets/
+node_modules/
+dist/
+test-results/
+*.log
+
+# Local tool settings (Claude Code preview config and the like).
+.claude/

@@ -1,0 +1,13 @@
+{
+  "name": "schematic-editor",
+  "private": true,
+  "description": "Development tools and tests for Schematic Editor (the app itself needs no build).",
+  "scripts": {
+    "test": "node --test \"tests/unit/*.test.js\"",
+    "test:browser": "node --test --test-concurrency=1 \"tests/browser/*.test.js\"",
+    "serve": "python tools/devserver.py 8765"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}

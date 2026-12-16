@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Symbol check: every symbol with its pins</title>
+<style>
+  body { font: 12px system-ui, sans-serif; margin: 12px; background: #fff; color: #222; }
+  h2 { font-size: 14px; margin: 18px 0 6px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cell { width: 150px; border: 1px solid #ddd; padding: 4px; }
+  .cell svg { width: 140px; height: 110px; display: block; background: #fff; }
+  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .how-sides { border-color: #e5a50a; } .how-fixed { border-color: #2ec27e; } .none { border-color: #c01c28; }
+  small { color: #777; }
+</style>
+</head>
+<body>
+<p id="info"></p>
+<div id="out"></div>
+<script src="vendor/sheet.js"></script>
+<script src="js/symlib.js"></script>
+<script src="js/pinfix.js"></script>
+<script>
+  const t0 = performance.now();
+  const lib = SE.symlib.build(SE_SHEET.svg, { sha: SE_SHEET.sha }, window.SE_PIN_FIX || {});
+  const G = SE.symlib.G;
+  document.getElementById('info').textContent =
+    `${lib.symbols.length} symbols from ${SE_SHEET.sha.slice(0, 7)}, built in ${(performance.now() - t0).toFixed(0)} ms. ` +
+    `Orange border: pins at the sides of the outline (no leads found). Green: pins from pinfix.js.`;
+  const out = document.getElementById('out');
+  const q = new URLSearchParams(location.search);
+  const size = +(q.get('size') || 150);
+  document.head.insertAdjacentHTML('beforeend',
+    `<style>.cell { width: ${size}px } .cell svg { width: ${size - 10}px; height: ${size * 0.75}px }</style>`);
+  let group = null, grid = null;
+  for (const s of lib.symbols) {
+    if (q.get('g') && !s.group.toLowerCase().startsWith(q.get('g').toLowerCase())) continue;
+    if (q.get('id') && !q.get('id').split(',').includes(s.id)) continue;
+    if (s.group !== group) {
+      group = s.group;
+      out.insertAdjacentHTML('beforeend', `<h2>${group}</h2>`);
+      grid = document.createElement('div'); grid.className = 'grid'; out.appendChild(grid);
+    }
+    const [x0, y0, x1, y1] = s.box.map(v => v * G);
+    const m = 1.5;
+    const vb = [x0 - m, y0 - m, x1 - x0 + 2 * m, y1 - y0 + 2 * m];
+    let gridLines = '';
+    for (let gx = Math.ceil((x0 - m) / G); gx * G <= x1 + m; gx++) gridLines += `<line x1="${gx * G}" y1="${vb[1]}" x2="${gx * G}" y2="${vb[1] + vb[3]}"/>`;
+    for (let gy = Math.ceil((y0 - m) / G); gy * G <= y1 + m; gy++) gridLines += `<line x1="${vb[0]}" y1="${gy * G}" x2="${vb[0] + vb[2]}" y2="${gy * G}"/>`;
+    const pins = s.pins.map(p => `<circle cx="${p[0] * G}" cy="${p[1] * G}" r="0.35" fill="none" stroke="#e01b24" stroke-width="0.12"/>`).join('');
+    const cell = document.createElement('div');
+    cell.className = 'cell how-' + s.how + (s.pins.length ? '' : ' none');
+    cell.innerHTML = `<svg viewBox="${vb.join(' ')}"><g stroke="#eee" stroke-width="0.03">${gridLines}</g>${s.markup}${pins}
+      <circle cx="0" cy="0" r="0.12" fill="#1c71d8"/></svg>
+      <div class="name" title="${s.name}">${s.name}</div><small>${s.id} · ${s.how}<br>${JSON.stringify(s.pins)}</small>`;
+    grid.appendChild(cell);
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+# A tag vX.Y.Z makes the release: the tag must match web/version.js, the tests must pass, then the zip and its
+# checksum go to a GitHub release marked latest. Installed editors pick it up the next time they start.
+name: release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build the zip (fails unless the tag is v + the version in web/version.js)
+        run: python tools/make_release.py --tag "$env:TAG"
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:browser
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = $env:TAG.TrimStart('v')
+          gh release create "$env:TAG" "dist/SchematicEditor-$ver.zip" "dist/SHA256SUMS.txt" `
+            --title "Schematic Editor $ver" --generate-notes --latest --verify-tag

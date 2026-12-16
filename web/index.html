@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schematic Editor</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand" title="Schematic Editor">
+    <img src="icon.svg" alt="" class="logo">
+    <b>Schematic Editor</b>
+    <button class="ver" id="ver" title="About and updates"></button>
+  </div>
+  <div class="group" role="toolbar" aria-label="File">
+    <button data-cmd="new" title="New drawing (Ctrl+Alt+N)">New</button>
+    <button data-cmd="open" title="Open a drawing or an exported SVG (Ctrl+O)">Open</button>
+    <button data-cmd="save" title="Save (Ctrl+S)">Save</button>
+    <button data-cmd="export" title="Export SVG or PNG (Ctrl+E)">Export</button>
+  </div>
+  <div class="group" role="toolbar" aria-label="Edit">
+    <button data-cmd="undo" title="Undo (Ctrl+Z)" class="ico">↶</button>
+    <button data-cmd="redo" title="Redo (Ctrl+Y)" class="ico">↷</button>
+  </div>
+  <div class="group tools" role="toolbar" aria-label="Tools">
+    <button data-tool="select" title="Select and move (Esc)">Select</button>
+    <button data-tool="wire" title="Wire (W)">Wire</button>
+    <button data-tool="voltage" title="Voltage arrow (U)">Voltage</button>
+    <button data-tool="current" title="Current arrow (I)">Current</button>
+    <button data-tool="arrow" title="Plain arrow (A)">Arrow</button>
+    <button data-tool="text" title="Text (T)">Text</button>
+    <button data-tool="box" title="Box (B)">Box</button>
+    <button data-cmd="image" title="Insert a picture or a logo file (PNG, JPEG, SVG)">Image</button>
+  </div>
+  <div class="group" role="toolbar" aria-label="Arrange">
+    <button data-cmd="rotateBack" title="Rotate 90° anticlockwise (Shift+R)" class="ico">⟲</button>
+    <button data-cmd="rotate" title="Rotate 90° clockwise (R)" class="ico">⟳</button>
+    <button data-cmd="mirrorH" title="Mirror horizontally (H)" class="ico">⇋</button>
+    <button data-cmd="mirrorV" title="Mirror vertically (V)" class="ico">⇵</button>
+    <button data-cmd="lock" title="Lock the selection: it can no longer be clicked, moved or deleted (Ctrl+L). Ctrl+Shift+L or a right click unlocks." class="ico"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="3" y="7" width="10" height="7.5" rx="1.2" fill="currentColor"/><path d="M5.3 7V5a2.7 2.7 0 0 1 5.4 0v2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+    <button data-cmd="delete" title="Delete (Del)" class="ico">✕</button>
+  </div>
+  <div class="group" role="toolbar" aria-label="View">
+    <button data-cmd="grid" id="gridBtn" title="Show the grid (#)">Grid</button>
+    <button data-cmd="fit" title="Zoom to the drawing (F)">Fit</button>
+  </div>
+  <div class="spacer"></div>
+  <button class="lib" id="libBtn" title="Symbol library"></button>
+  <button data-cmd="settings" title="Settings">Settings</button>
+  <button data-cmd="help" title="Keys and tips (F1)">Help</button>
+</header>
+<div id="banner" hidden></div>
+<div class="main">
+  <aside id="palette" aria-label="Symbols">
+    <input id="search" type="search" placeholder="Search symbols" aria-label="Search symbols">
+    <div id="groups"></div>
+  </aside>
+  <section id="stage">
+    <svg id="canvas" xmlns="http://www.w3.org/2000/svg" tabindex="0" aria-label="Drawing">
+      <defs id="defs">
+        <pattern id="gridMinor" patternUnits="userSpaceOnUse"><circle id="gridDot" class="griddot"/></pattern>
+        <pattern id="gridMajor" patternUnits="userSpaceOnUse"><circle id="gridDot5" class="griddot5"/></pattern>
+        <g id="symdefs"></g>
+      </defs>
+      <rect id="pageShadow" class="pageShadow"/>
+      <rect id="page" class="page"/>
+      <g id="paper">
+        <rect id="gridMinorRect" fill="url(#gridMinor)"/>
+        <rect id="gridMajorRect" fill="url(#gridMajor)"/>
+        <g id="drawing"></g>
+      </g>
+      <g id="overlay"></g>
+    </svg>
+    <div id="status"><span id="stPos"></span><span id="stSize"></span><span id="stHint"></span><span id="stZoom"></span></div>
+  </section>
+  <aside id="props" aria-label="Properties"></aside>
+</div>
+<datalist id="lineWidths"><option value="0.18"><option value="0.25"><option value="0.265"><option value="0.35"><option value="0.5"><option value="0.7"><option value="1"></datalist>
+<div id="menu" role="menu" hidden></div>
+<dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+<input type="file" id="fileIn" accept=".json,.svg,application/json,image/svg+xml" hidden>
+<input type="file" id="imgIn" accept="image/png,image/jpeg,image/svg+xml,image/gif,image/webp" hidden>
+
+<script src="version.js"></script>
+<script src="vendor/sheet.js"></script>
+<script src="js/core.js"></script>
+<script src="js/symlib.js"></script>
+<script src="js/pinfix.js"></script>
+<script src="js/textfmt.js"></script>
+<script src="js/logos.js"></script>
+<script src="js/examples.js"></script>
+<script src="js/schemes.js"></script>
+<script src="js/model.js"></script>
+<script src="js/render.js"></script>
+<script src="js/store.js"></script>
+<script src="js/update.js"></script>
+<script src="js/editor.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/exporter.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
