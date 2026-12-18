@@ -1,5 +1,6 @@
-# A tag vX.Y.Z makes the release: the tag must match web/version.js, the tests must pass, then the zip and its
-# checksum go to a GitHub release marked latest. Installed editors pick it up the next time they start.
+# A tag vX.Y.Z makes the release: the tag must match web/version.js, the tests must pass, then the setup exe (for new
+# PCs), the zip (what installed editors update from) and their checksums go to a GitHub release marked latest.
+# Installed editors pick it up the next time they start.
 name: release
 on:
   push:
@@ -19,8 +20,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Build the zip (fails unless the tag is v + the version in web/version.js)
-        run: python tools/make_release.py --tag "$env:TAG"
+      - name: Build the zip and the setup exe (fails unless the tag is v + the version in web/version.js)
+        run: python tools/make_release.py --tag "$env:TAG" --exe
       - run: npm ci
       - run: npm test
       - run: npm run test:browser
@@ -29,5 +30,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ver = $env:TAG.TrimStart('v')
-          gh release create "$env:TAG" "dist/SchematicEditor-$ver.zip" "dist/SHA256SUMS.txt" `
+          gh release create "$env:TAG" "dist/SchematicEditor-Setup-$ver.exe" "dist/SchematicEditor-$ver.zip" "dist/SHA256SUMS.txt" `
             --title "Schematic Editor $ver" --generate-notes --latest --verify-tag

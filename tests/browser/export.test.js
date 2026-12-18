@@ -180,3 +180,21 @@ test('the drawing alone measures text to its own box, not to the whole millimetr
   assert.deepEqual(errors, []);
   await close();
 });
+
+test('the Export dialog shows only the rows the chosen format and area use: dpi for PNG, keeping the drawing for SVG', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.keyboard.press('Control+e');
+    await page.waitForSelector('#xInfo');
+    const shown = () => page.evaluate(() => Object.fromEntries(['xDpiRow', 'xEmbedRow', 'xMarginRow']
+      .map(id => [id, document.getElementById(id).checkVisibility()])));
+    await page.check('input[name="format"][value="svg"]');
+    await page.check('input[name="scope"][value="page"]');
+    assert.deepEqual(await shown(), { xDpiRow: false, xEmbedRow: true, xMarginRow: false });
+    await page.check('input[name="format"][value="png"]');
+    await page.check('input[name="scope"][value="drawing"]');
+    assert.deepEqual(await shown(), { xDpiRow: true, xEmbedRow: false, xMarginRow: true });
+    await page.keyboard.press('Escape');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});

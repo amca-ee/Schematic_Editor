@@ -7,18 +7,49 @@ sheet draws them: on its 1.32 mm grid, at 0.265 mm lines, with its colours, labe
 It is a local HTML app. On Windows it installs per user and runs in its own Edge app window, which you can pin to the
 taskbar. Your drawings stay on your PC.
 
+![The editor: the symbol palette on the left, a B6 inverter from the examples on the page, the drawing's settings on the right](docs/pictures/editor.png)
+
 ## Install (Windows)
 
-1. Download `SchematicEditor-X.Y.Z.zip` from [Releases](https://github.com/emre-gurpinar/Schematic_Editor/releases)
-   and unzip it.
-2. Double-click `Install.cmd`. You don't need administrator rights, Python or Node: only Microsoft Edge, which
-   Windows already has.
-3. The editor opens. To pin it, right-click its taskbar button and choose **Pin to taskbar**. It also has a
-   Start-menu and a desktop shortcut.
+You need no administrator rights, Python or Node: only Microsoft Edge, which Windows already has.
+
+1. Download `SchematicEditor-Setup-X.Y.Z.exe` from the
+   [latest release](https://github.com/emre-gurpinar/Schematic_Editor/releases/latest). The setup isn't signed, so
+   Edge may hold it as *not commonly downloaded*: in the download's **…** menu, choose **Keep**, then **Keep anyway**.
+2. Run it. Windows SmartScreen may say *Windows protected your PC*: choose **More info**, then **Run anyway**.
+3. A window lists the steps: Microsoft Edge found, the editor copied, the launcher and the shortcuts made. Then the
+   editor opens. If anything fails, the window stays open with the error and, once the installer has started its
+   log, the log's path.
+4. To pin it, right-click its taskbar button and choose **Pin to taskbar**. It also has a Start-menu and a desktop
+   shortcut.
+
+The release also has `SchematicEditor-X.Y.Z.zip`, the same editor without the exe: unzip it and double-click
+`Install.cmd`. Both take the installer's options, for example `SchematicEditor-Setup-X.Y.Z.exe -NoDesktopShortcut`.
 
 It installs into `%LOCALAPPDATA%\Amca\SchematicEditor`. Each time it starts, it checks this repository's latest
 release. When there is a newer one, it downloads it, checks it against the release's `SHA256SUMS.txt`, installs it,
 and keeps the previous version in `app.prev`. To uninstall, use **Settings > Apps > Schematic Editor**.
+
+## A first drawing
+
+1. Open **Examples** at the top of the palette and click one, or start from an empty page with the symbols below
+   them.
+
+   <img src="docs/pictures/step1-examples.png" alt="The Examples group of the palette: LLC, phase-shifted full bridge, DAB, boost, buck and more" width="240">
+
+2. Move parts as you like: the wires follow and keep every connection. Here the buck converter's inductor and
+   right-hand source are moved right and down together:
+
+   | The buck converter from the examples | Its output side moved |
+   |---|---|
+   | ![The buck converter example](docs/pictures/step2-buck.png) | ![The same circuit with the inductor and the right-hand source moved; the wires follow](docs/pictures/step3-moved.png) |
+
+3. Name the parts, add voltage and current arrows and labels, and set the page, colours and line widths in the
+   **Drawing** panel.
+4. **Export** (`Ctrl+E`) writes an SVG in true millimetres or a PNG at the resolution you choose, on the page's
+   colour, white or a transparent background.
+
+   ![The Export dialog, PNG at 300 dpi](docs/pictures/step4-export.png)
 
 ## Drawing
 
@@ -63,6 +94,24 @@ the brand colours.
 **Export** writes SVG (true millimetres, ready for Inkscape or a paper) or PNG (any dpi, written into the file). The
 background can be the page's colour, transparent, white or any colour. An exported SVG opens again as an editable drawing.
 
+## The examples
+
+The palette's examples are the circuits of the symbol sheet, as the editor builds them. Add one and change it to start
+a drawing quickly. These pictures are the editor's own PNG exports (`node tools/readme_pictures.js` makes them again).
+
+| | |
+|---|---|
+| **LLC converter**<br>![LLC converter](docs/examples/llc.png) | **LLC converter, centre-tapped rectifier**<br>![LLC converter, centre-tapped rectifier](docs/examples/llc-ct.png) |
+| **Phase-shifted full bridge**<br>![Phase-shifted full bridge](docs/examples/psfb.png) | **Phase-shifted full bridge, centre-tapped rectifier**<br>![Phase-shifted full bridge, centre-tapped rectifier](docs/examples/psfb-ct.png) |
+| **Dual active bridge**<br>![Dual active bridge](docs/examples/dab.png) | **Boost converter**<br>![Boost converter](docs/examples/boost.png) |
+| **Buck converter**<br>![Buck converter](docs/examples/buck.png) | **Buck-boost converter**<br>![Buck-boost converter](docs/examples/buck-boost.png) |
+| **Flyback converter**<br>![Flyback converter](docs/examples/flyback.png) | **B6 diode rectifier**<br>![B6 diode rectifier](docs/examples/b6-diode.png) |
+| **B6 thyristor rectifier**<br>![B6 thyristor rectifier](docs/examples/b6-thyristor.png) | **B6 half-controlled rectifier**<br>![B6 half-controlled rectifier](docs/examples/b6-half.png) |
+| **B6 active rectifier (IGBT)**<br>![B6 active rectifier (IGBT)](docs/examples/b6-active.png) | **B6 inverter (IGBT)**<br>![B6 inverter (IGBT)](docs/examples/b6-inv-igbt.png) |
+| **B6 inverter (MOSFET)**<br>![B6 inverter (MOSFET)](docs/examples/b6-inv-mosfet.png) | **B2 diode bridge**<br>![B2 diode bridge](docs/examples/b2.png) |
+| **B2 diode bridge, diamond (diodes at 45°, kept as drawn)**<br>![B2 diode bridge, diamond (diodes at 45°, kept as drawn)](docs/examples/b2-diamond.png) | **3-level NPC (neutral point clamped)**<br>![3-level NPC (neutral point clamped)](docs/examples/npc.png) |
+| **3-level T-type NPC**<br>![3-level T-type NPC](docs/examples/tnpc.png) | **Double pulse test (clamped inductive switching)**<br>![Double pulse test (clamped inductive switching)](docs/examples/dpt.png) |
+
 ## The symbol library
 
 The editor ships with a copy of the sheet. On start it asks GitHub whether
@@ -83,7 +132,8 @@ npm test                        # unit tests (Node)
 npm run test:browser            # the editor in Edge, driven by mouse and keyboard
 npm run serve                   # http://localhost:8765
 python tools/update_sheet.py    # bundle the latest upstream sheet into web/vendor/sheet.js
-python tools/make_release.py    # dist/SchematicEditor-X.Y.Z.zip and SHA256SUMS.txt
+python tools/make_release.py    # dist/: the zip, the setup exe (Windows) and SHA256SUMS.txt
+node tools/readme_pictures.js   # the README's pictures (docs/), made by the editor in Edge
 ```
 
 `web/check.html` lists every symbol with the pins the editor found, for review. See [RELEASING.md](RELEASING.md)
