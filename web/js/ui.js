@@ -11,11 +11,18 @@
     workspace: '',              // colour around the page; '' = the theme's
     darkPaper: false,           // show the page dark (inverted) in the editor; exports are not affected
     autoUpdate: 'pull',         // symbol library: pull | ask | off
-    newScheme: 'sheet', newFont: 'sans-serif', newFontSize: SE.STYLE.font, newPage: 'fit', newBackground: '@paper',
+    newScheme: 'sheet', newFont: 'sans-serif', newFontSize: SE.STYLE.font, newPage: 'Letter', newBackground: '@paper',
     pngDpi: 300,
+    v: 2,                       // the settings' form: 2 since new drawings start on US Letter
   };
   UI.settings = Object.assign({}, DEFAULTS);
-  try { Object.assign(UI.settings, JSON.parse(localStorage.getItem('se:settings') || '{}')); } catch (e) { /* defaults */ }
+  try {
+    const saved = JSON.parse(localStorage.getItem('se:settings') || '{}');
+    // Settings saved before hold every setting, the old default page (fitted to the drawing) among them: new drawings
+    // now start on US Letter, but on a page chosen there.
+    if (!saved.v && saved.newPage === 'fit') delete saved.newPage;
+    Object.assign(UI.settings, saved, { v: DEFAULTS.v });
+  } catch (e) { /* defaults */ }
   UI.saveSettings = () => { try { localStorage.setItem('se:settings', JSON.stringify(UI.settings)); } catch (e) { /* ok */ } };
   UI.applySettings = () => {
     const s = UI.settings;
@@ -97,6 +104,27 @@
       d.addEventListener('toggle', () => { if (d.open) fill(); });
       groups.appendChild(d);
     }
+    // The sheet's drawings that are not symbols: lab equipment, waveforms and plots, hardware, energy icons, ladder
+    // logic (built when a group is first opened)
+    if (SE.drawings) for (const g of SE.drawings.GROUPS) {
+      const rows = SE.drawings.TABLE.filter(t => t[2] === g && (!q || (t[1] + ' ' + g + ' drawing').toLowerCase().includes(q)));
+      if (!rows.length) continue;
+      const ids = new Set(rows.map(t => 'd:' + t[0]));
+      const d = document.createElement('details');
+      d.className = 'grp'; d.dataset.g = g;
+      d.open = !!q || open.has(g);
+      d.innerHTML = `<summary>${esc(g)} <span class="hint">${rows.length}</span></summary><div class="tiles pics"></div>`;
+      const fill = () => {
+        const box = d.querySelector('.tiles');
+        if (box.children.length) return;
+        const list = E.drawings().filter(x => ids.has(x.id));
+        d.querySelector('summary .hint').textContent = list.length;
+        box.innerHTML = list.map(x => `<div class="tile${x.w / Math.max(1, x.h) > 2.6 ? ' wide' : ''}" draggable="true" tabindex="0" role="button" data-ex="${esc(x.id)}" title="${esc(x.name)}: click to add it beside the drawing, or drag it where you want it"><img alt="${esc(x.name)}" draggable="false" src="${exampleImg(x)}"></div>`).join('') || '<p class="hint">No drawings in this library.</p>';
+      };
+      if (d.open) fill();
+      d.addEventListener('toggle', () => { if (d.open) fill(); });
+      groups.appendChild(d);
+    }
     // Amca logos (vector; any colour in the properties)
     const logos = (SE.LOGO_PRESETS || []).filter(([k, c, cn]) => !q || ('amca logo brand ' + SE.LOGOS[k].name + ' ' + cn).toLowerCase().includes(q));
     if (logos.length) {
@@ -126,7 +154,7 @@
   E.on('tool', t => { if (t !== 'place') document.querySelectorAll('.tile.armed').forEach(n => n.classList.remove('armed')); });
   // A tile: an example goes in at once; a symbol or a logo arms the placing tool.
   function arm(t) {
-    if (t.dataset.ex) { E.insertExample(E.examples().find(x => x.id === t.dataset.ex)); return; }
+    if (t.dataset.ex) { E.insertExample(E.exampleById(t.dataset.ex)); return; }
     if (t.dataset.logo) armLogo(t.dataset.logo); else armTile(t.dataset.sym);
   }
 
@@ -237,8 +265,7 @@
       s += '</div><p class="hint">Drag the label to move it.</p>';
     }
     if (one && it.t === 'arrow') {
-      s += row('Kind', sel('kind', it.kind, [['voltage', 'Voltage'], ['current', 'Current'], ['arrow', 'Plain']]));
-      s += row('Label', txt('label', it.label, it.kind === 'current' ? 'e.g. i_L' : 'e.g. U_{in}'));
+      s += row('Label', txt('label', it.label, 'e.g. U_{in}, i_L'));
       s += chk('italic', it.italic !== false, 'Italic (variable)');
       s += '<div class="btns"><button type="button" data-act="flip">Reverse</button>';
       if (it.lo) s += '<button type="button" data-act="resetLabel">Label back</button>';
@@ -367,11 +394,6 @@
           continue;
         }
         if (key === 'img.keep') { it.free = !v; continue; }
-        if (key === 'kind' && it.t === 'arrow') {
-          it.kind = v;
-          if (!it.color || /^@(voltage|current|line)$/.test(it.color)) it.color = v === 'voltage' ? '@voltage' : v === 'current' ? '@current' : '@line';
-          continue;
-        }
         if (key === 'size') continue;          // below: E.sizeSel, once for all
         if (key === 'line') {
           if (it.t === 'text' || it.t === 'image') continue;
@@ -635,15 +657,17 @@
   UI.help = () => UI.dialog(`<h2>Keys and tips</h2>
     <table>
       <tr><td><kbd>W</kbd></td><td>Wire. Click to start and to bend, click a pin or a wire to end. Or drag from any pin.</td></tr>
-      <tr><td><kbd>U</kbd> <kbd>I</kbd> <kbd>A</kbd></td><td>Voltage arrow (+ to −), current arrow, plain arrow: drag.</td></tr>
-      <tr><td><kbd>T</kbd></td><td>Text, or edit the selected item's label. <code>U_{in}</code>, <code>i_L</code>, <code>x^2</code>, <code>\\alpha</code> <code>\\Delta</code> <code>\\mu</code>.</td></tr>
+      <tr><td><kbd>A</kbd></td><td>Arrow: drag from the tail to the head, then type its label. Its colour is in its properties.</td></tr>
+      <tr><td><kbd>T</kbd></td><td>Text: click and type, <kbd>Enter</kbd> ends it. With an item selected: edit its text or label. <code>U_{in}</code>, <code>i_L</code>, <code>x^2</code>, <code>\\alpha</code> <code>\\Delta</code> <code>\\mu</code>.</td></tr>
       <tr><td><kbd>B</kbd></td><td>Box (gate drivers, controllers; dashed and grey as in the sheet's examples).</td></tr>
       <tr><td><kbd>R</kbd> <kbd>Shift</kbd>+<kbd>R</kbd></td><td>Rotate 90° clockwise, anticlockwise (also while placing, or while dragging: the drag goes on).</td></tr>
       <tr><td><kbd>H</kbd> <kbd>V</kbd></td><td>Mirror horizontally, vertically (also while placing or dragging).</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Lock the selection: it can no longer be clicked, moved, turned or deleted, and its wires no longer stretch; its pins still take new wires. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> unlocks everything; right-click a locked item to unlock just it.</td></tr>
+      <tr><td>Double-click</td><td>Edit a text, a box's text, an arrow's label or a part's name where it is: <kbd>Enter</kbd> keeps it, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line in a text or a box, <kbd>Esc</kbd> leaves it as it was.</td></tr>
       <tr><td>Right click</td><td>Menu for what is under the pointer (right drag pans).</td></tr>
       <tr><td>Corners</td><td>Every part comes at the sheet's standard size. Drag a corner of a selected part to make it larger or smaller (quarter steps; <kbd>Shift</kbd>: 1 % steps), or type its Size (%); Standard size puts it back. Lines keep their width.</td></tr>
       <tr><td>Examples</td><td>The symbol sheet's circuits, top of the palette: click one to add it beside your drawing, or drag it where you want it. What the sheet drew by hand comes as a Graphic: it moves, turns, sizes and takes wires like a part.</td></tr>
+      <tr><td>Drawings</td><td>The sheet's other drawings, at the end of the palette: lab equipment (oscilloscopes, a signal generator, analysers), waveforms and plots, hardware (heat sinks, PCBs, housings, cores), energy icons and ladder logic. Each is a Graphic; the texts of axes come as texts to edit.</td></tr>
       <tr><td><kbd>#</kbd></td><td>Grid on and off. Everything snaps to the symbol sheet's grid (1.32 mm), text in quarter steps; <kbd>Alt</kbd>-drag moves in quarter steps.</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> <kbd>X</kbd> <kbd>V</kbd> <kbd>D</kbd></td><td>Copy, cut, paste, duplicate. <kbd>Ctrl</kbd>+<kbd>A</kbd> selects all. Copies take the next free name (R_2 → R_3); what was cut pastes back where it was.</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> <kbd>Y</kbd></td><td>Undo, redo.</td></tr>
@@ -653,7 +677,7 @@
       <tr><td><kbd>Shift</kbd>+click</td><td>Add to the selection; while placing: keep placing.</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd> <kbd>O</kbd> <kbd>E</kbd></td><td>Save, open, export.</td></tr>
     </table>
-    <p class="hint">Following the symbol sheet: draw at the final size, variables in italic and indices upright (<i>U</i><sub>in</sub>), a space between number and unit (100 µH), voltage arrows green beside the element, current arrows on the wire.</p>
+    <p class="hint">Following the symbol sheet: draw at the final size, variables in italic and indices upright (<i>U</i><sub>in</sub>), a space between number and unit (100 µH), an arrow for a voltage beside the element and one for a current on the wire (the scheme's Voltage and Current colours are among an arrow's colours).</p>
     <div class="foot"><button class="primary" value="ok">Close</button></div>`);
 
   UI.settingsDialog = () => {

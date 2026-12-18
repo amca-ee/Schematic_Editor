@@ -4,7 +4,7 @@
 //
 // docs/pictures/: the editor window, the steps of a first drawing (the examples in the palette, an example before and
 // after a part of it is moved, its wires following; the export dialog). docs/examples/: each of the sheet's examples, exported by the editor as PNG on
-// white, as Export > PNG > The drawing only writes it.
+// white, as Export > PNG > The drawing only writes it; and the sheet's other drawings, a page per palette group, named.
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -27,10 +27,11 @@ const DPI = 200;            // the examples: 600 to 800 pixels across
   await page.waitForFunction(() => window.SE && SE.ed && SE.ed.doc && document.querySelectorAll('#groups .tile').length > 0);
 
   // a fresh drawing holding one example, nothing selected, fitted to the window
-  // (at: its top left corner, in grid steps)
+  // (at: its top left corner, in grid steps); its page fitted to it, so that the pictures show the circuit large
+  // (a new drawing is on US Letter)
   const fresh = (id, at = 0) => page.evaluate(([exId, at]) => {
     const E = SE.ed, ex = E.examples().find(x => x.id === exId);
-    E.doc = SE.model.newDoc(); E.hist = []; E.redoStack = []; E.sel.clear();
+    E.doc = SE.model.newDoc(); E.doc.page.size = 'fit'; E.hist = []; E.redoStack = []; E.sel.clear();
     const ids = E.insertExample(ex, [at + ex.w / 2, at + ex.h / 2]);
     E.select([]); E.fit();
     return { ids, w: ex.w, h: ex.h };
@@ -55,6 +56,46 @@ const DPI = 200;            // the examples: 600 to 800 pixels across
       return btoa(s);
     }, DPI);
     fs.writeFileSync(path.join(EXAMPLES, ex.id + '.png'), Buffer.from(b64, 'base64'));
+  }
+
+  // ------------------------------------------------------------ the drawings, a page per palette group
+  // Each at its true size in rows, its name below it.
+  const groups = await page.evaluate(() => SE.drawings.GROUPS);
+  const drawingPages = [];
+  for (const g of groups) {
+    await page.evaluate(group => {
+      const E = SE.ed, G = SE.G, fs = SE.STYLE.font;
+      E.doc = SE.model.newDoc(); E.hist = []; E.redoStack = []; E.sel.clear();
+      const list = E.drawings().filter(x => x.group === group);
+      const WIDTH = 118, GAP = 4;                     // grid steps: about 160 mm across
+      let x = 0, y = 0, row = [];
+      const flush = () => {
+        const h = Math.max(...row.map(c => c.x.h));
+        for (const c of row) {
+          E.insertExample(c.x, [c.left + c.w / 2, y + h / 2]);
+          E.doc.items.push({ t: 'text', id: SE.uid('t'), x: c.left + c.w / 2, y: y + h + 1.2 + fs / G, text: c.x.name, anchor: 'middle', italic: false });
+        }
+        y += h + 2 + fs / G + GAP; x = 0; row = [];
+      };
+      for (const d of list) {
+        const w = Math.max(d.w, Math.ceil(d.name.length * fs * 0.55 / G));
+        if (row.length && x + w > WIDTH) flush();
+        row.push({ x: d, left: x, w });
+        x += w + GAP;
+      }
+      if (row.length) flush();
+      E.changed('page'); E.select([]); E.fit();
+    }, g);
+    const b64 = await page.evaluate(async () => {
+      const { blob } = await SE.exporter.png(SE.ed.doc, { scope: 'drawing', margin: 4, background: 'white', dpi: 150 });
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(s);
+    });
+    const file = 'drawings-' + g.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '') + '.png';
+    fs.writeFileSync(path.join(PICS, file), Buffer.from(b64, 'base64'));
+    drawingPages.push(file);
   }
 
   // ------------------------------------------------------------ the editor, and the steps of a first drawing
@@ -99,5 +140,5 @@ const DPI = 200;            // the examples: 600 to 800 pixels across
 
   await browser.close();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log(`${list.length} examples in ${path.relative(ROOT, EXAMPLES)}, the editor and four steps in ${path.relative(ROOT, PICS)}`);
+  console.log(`${list.length} examples in ${path.relative(ROOT, EXAMPLES)}; the editor, four steps and ${drawingPages.length} pages of drawings in ${path.relative(ROOT, PICS)}`);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -172,7 +172,7 @@
     d.scheme = s.newScheme || 'sheet';
     d.font.family = s.newFont || 'sans-serif';
     d.font.size = s.newFontSize || SE.STYLE.font;
-    d.page.size = s.newPage || 'fit';
+    d.page.size = s.newPage || 'Letter';
     return d;
   }
   async function cmdNew() {
@@ -196,7 +196,7 @@
     UI.dialog(`<h2>Schematic Editor ${esc(v)}</h2>
       <p>Draw power electronics schematics with the symbols of <a href="https://github.com/${SE.update.REPO}" target="_blank" rel="noopener">${esc(SE.update.REPO)}</a> (CC0 1.0).</p>
       <p>Your drawings stay on this PC; the editor only asks GitHub whether there is a newer symbol sheet or a newer editor.</p>
-      <p class="hint">Editor: <a href="https://github.com/emre-gurpinar/Schematic_Editor/releases" target="_blank" rel="noopener">github.com/emre-gurpinar/Schematic_Editor</a>. The installed app updates itself when it starts.</p>
+      <p class="hint">Editor: <a href="https://github.com/amca-ee/Schematic_Editor/releases" target="_blank" rel="noopener">github.com/amca-ee/Schematic_Editor</a>. The installed app updates itself when it starts.</p>
       <div class="foot"><button value="" class="primary">Close</button></div>`);
   }
 

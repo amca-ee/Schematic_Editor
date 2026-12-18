@@ -65,6 +65,12 @@ details.grp > summary { cursor: pointer; padding: 4px 3px; font-weight: 600; col
 .tiles.examples .tile img { flex: 1 1 0; min-height: 0; min-width: 0; width: 100%; object-fit: contain; pointer-events: none; }
 .tiles.examples .tile span { font-size: 10px; line-height: 1.15; color: #3d3846; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; pointer-events: none; }
 .tile svg { width: 100%; height: 100%; pointer-events: none; }
+.tiles.pics .tile img { width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; pointer-events: none; }
+.tiles.pics .tile.wide { grid-column: span 2; aspect-ratio: 2.06; }   /* as high as a square tile: two of them and the gap */
+/* the edit box over a text being edited in the drawing */
+textarea.inplace { position: absolute; z-index: 5; margin: 0; padding: 0 2px; min-width: 2em; border: 1px dashed var(--accent); border-radius: 2px;
+  background: var(--panel); color: var(--ink); line-height: 1.25; white-space: pre; overflow: hidden; resize: none; field-sizing: content;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18); outline: none; transform-origin: 0 0; }
 .tiles.logos { grid-template-columns: repeat(2, 1fr); }
 .tiles.logos .tile { aspect-ratio: 1.6; }
 .tiles.logos .tile.wide { grid-column: span 2; aspect-ratio: 4.6; padding: 4px 10px; }

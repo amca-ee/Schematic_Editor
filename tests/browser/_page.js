@@ -48,6 +48,7 @@ async function circuit(page) {
     E.doc.items.push(R, R2);
     const pins = SE.model.pinsOf(E.doc, R);
     E.doc.items.push({ t: 'wire', id: 'w', pts: [pins[0], [10, pins[0][1]]] });
+    E.doc.page.size = 'fit';                 // the circuit large in view (a whole Letter page would be fitted)
     E.changed('test'); E.fit();
     return { sym, pins };
   });

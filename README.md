@@ -14,7 +14,7 @@ taskbar. Your drawings stay on your PC.
 You need no administrator rights, Python or Node: only Microsoft Edge, which Windows already has.
 
 1. Download `SchematicEditor-Setup-X.Y.Z.exe` from the
-   [latest release](https://github.com/emre-gurpinar/Schematic_Editor/releases/latest). The setup isn't signed, so
+   [latest release](https://github.com/amca-ee/Schematic_Editor/releases/latest). The setup isn't signed, so
    Edge may hold it as *not commonly downloaded*: in the download's **…** menu, choose **Keep**, then **Keep anyway**.
 2. Run it. Windows SmartScreen may say *Windows protected your PC*: choose **More info**, then **Run anyway**.
 3. A window lists the steps: Microsoft Edge found, the editor copied, the launcher and the shortcuts made. Then the
@@ -44,8 +44,8 @@ and keeps the previous version in `app.prev`. To uninstall, use **Settings > App
    |---|---|
    | ![The buck converter example](docs/pictures/step2-buck.png) | ![The same circuit with the inductor and the right-hand source moved; the wires follow](docs/pictures/step3-moved.png) |
 
-3. Name the parts, add voltage and current arrows and labels, and set the page, colours and line widths in the
-   **Drawing** panel.
+3. Name the parts (double-click one and type), add arrows and texts, and set the page, colours and line widths in
+   the **Drawing** panel.
 4. **Export** (`Ctrl+E`) writes an SVG in true millimetres or a PNG at the resolution you choose, on the page's
    colour, white or a transparent background.
 
@@ -65,11 +65,24 @@ and keeps the previous version in `app.prev`. To uninstall, use **Settings > App
   test. Click one to add it beside your drawing, or drag it where you want it, then edit it. The examples are built
   from whichever symbol sheet is in use, so they follow the sheet's updates. Whatever the sheet drew by hand (a
   winding, a diode turned 45°) comes as a *Graphic*. A Graphic moves, turns, sizes and takes wires like a part.
-- **Arrows and labels**: voltage (`U`) and current (`I`) arrows, text (`T`) with `U_{in}`, `i_L`, `x^2` and
-  `\alpha`, and boxes (`B`) for drivers and controllers.
+- **Drawings**: after the symbols, the palette has the sheet's other drawings: lab equipment (oscilloscopes, a
+  signal generator, impedance and power analysers, a source or load, a coaxial cable), waveforms and plots (square,
+  sawtooth, triangle and sine waves, noise, axes, a B-H curve), hardware (heat sinks, PCBs, TO-247 and TO-220,
+  power modules, chips, cores and toroids, motors), energy icons (PV, wind, houses, a car and its charger) and
+  ladder-logic contacts and coils. Each comes as a Graphic; the labels of axes (*f*(*t*), *t*, *B*, *H*) come as texts
+  you can edit, and the contacts and coils take wires at their leads.
+- **Arrows, text and boxes**: an arrow (`A`) is dragged from its tail to its head, then you type its label. Its colour
+  is in its properties, with the scheme's Voltage and Current colours among them. Text (`T`): click and type, with
+  `U_{in}`, `i_L`, `x^2` and `\alpha`. Boxes (`B`) are for drivers and controllers.
+- **Editing text**: double-click a text, a box, an arrow's label or a part's name to edit it where it is. `Enter`
+  keeps it, `Shift+Enter` starts a new line in a text or a box, and `Esc` leaves it as it was.
+- **Pages**: a new drawing starts on a US Letter page, landscape. Its page is in the drawing's properties (ISO, US,
+  custom, or fitted to the drawing), and Settings sets the one new drawings start on.
 
 | Keys | |
 |---|---|
+| `W` `A` `T` `B` | wire, arrow, text, box |
+| double-click | edit a text, a label or a name where it is |
 | `R` / `Shift+R` | rotate 90° clockwise / anticlockwise (also while placing or dragging) |
 | `H` / `V` | mirror horizontally / vertically |
 | `Esc` | cancel a drag (`Ctrl+Z` too) or the wire being drawn; else clear the selection |
@@ -111,6 +124,30 @@ a drawing quickly. These pictures are the editor's own PNG exports (`node tools/
 | **B6 inverter (MOSFET)**<br>![B6 inverter (MOSFET)](docs/examples/b6-inv-mosfet.png) | **B2 diode bridge**<br>![B2 diode bridge](docs/examples/b2.png) |
 | **B2 diode bridge, diamond (diodes at 45°, kept as drawn)**<br>![B2 diode bridge, diamond (diodes at 45°, kept as drawn)](docs/examples/b2-diamond.png) | **3-level NPC (neutral point clamped)**<br>![3-level NPC (neutral point clamped)](docs/examples/npc.png) |
 | **3-level T-type NPC**<br>![3-level T-type NPC](docs/examples/tnpc.png) | **Double pulse test (clamped inductive switching)**<br>![Double pulse test (clamped inductive switching)](docs/examples/dpt.png) |
+
+## The drawings
+
+The sheet's drawings that are not symbols, as the editor builds them (also made by `node tools/readme_pictures.js`):
+
+**Lab equipment**
+
+![Oscilloscopes, a signal generator, analysers, a source or load, a coaxial cable, a thermometer, a laptop and a server](docs/pictures/drawings-lab-equipment.png)
+
+**Waveforms and plots**
+
+![Square, sawtooth, triangle and sine waves, noise, axes and a B-H curve](docs/pictures/drawings-waveforms-and-plots.png)
+
+**Hardware**
+
+![Chips, transistor housings, power modules, heat sinks, PCBs, a capacitor, cores and toroids, motors and computer parts](docs/pictures/drawings-hardware.png)
+
+**Energy and icons**
+
+![A factory, wind turbines, a power line, PV, a car and its charger, a battery, houses and icons](docs/pictures/drawings-energy-and-icons.png)
+
+**Ladder logic**
+
+![Contacts and coils](docs/pictures/drawings-ladder-logic.png)
 
 ## The symbol library
 

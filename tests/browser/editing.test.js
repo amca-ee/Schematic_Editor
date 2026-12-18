@@ -35,13 +35,14 @@ test('undo and redo never leave a locked item selected', async () => {
   await close();
 });
 
-test('double-clicking a part puts the cursor in its Name field', async () => {
+test('double-clicking a part puts the cursor in an edit box over its name', async () => {
   const { page, errors, close } = await open();
   await circuit(page);
   const [x, y] = await centre(page, 'R2');
   await page.mouse.dblclick(x, y);
-  assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.dataset.k), 'name');
+  assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.className), 'inplace');
   await page.keyboard.type('R_9');
+  await page.keyboard.press('Enter');
   const r2 = await item(page, 'R2');
   assert.equal(r2.name, 'R_9');
   assert.equal(r2.r, 0, 'typing R did not turn it');

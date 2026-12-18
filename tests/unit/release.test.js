@@ -101,6 +101,69 @@ test('the setup exe: the log it names on a failure is the one written (under -Ro
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 });
 
+test('an install over one from before the move to amca-ee points its updates at amca-ee, and keeps its settings', { skip: !WIN && 'Windows only' }, () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'se-rel-'));
+  try {
+    assert.equal(run('--out', out, '--exe').status, 0);
+    const exe = path.join(out, `SchematicEditor-Setup-${version}.exe`);
+    const cfgOf = root => JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
+    // a new install
+    const fresh = path.join(out, 'fresh');
+    assert.equal(spawnSync(exe, ['-Root', fresh, '-NoShortcuts', '-NoLaunch'], { input: '' }).status, 0);
+    assert.deepEqual(cfgOf(fresh), { repo: 'amca-ee/Schematic_Editor', autoUpdate: true });
+    // version 0.1.0 wrote the old address; this user had turned updates off
+    const old = path.join(out, 'old');
+    fs.mkdirSync(old);
+    fs.writeFileSync(path.join(old, 'config.json'), '{ "repo": "emre-gurpinar/Schematic_Editor", "autoUpdate": false }\r\n');
+    assert.equal(spawnSync(exe, ['-Root', old, '-NoShortcuts', '-NoLaunch', '-Update'], { input: '' }).status, 0);
+    assert.deepEqual(cfgOf(old), { repo: 'amca-ee/Schematic_Editor', autoUpdate: false });
+    // another repository someone chose (a fork) stays
+    const fork = path.join(out, 'fork');
+    fs.mkdirSync(fork);
+    fs.writeFileSync(path.join(fork, 'config.json'), '{ "repo": "someone/Schematic_Editor", "autoUpdate": true }');
+    assert.equal(spawnSync(exe, ['-Root', fork, '-NoShortcuts', '-NoLaunch', '-Update'], { input: '' }).status, 0);
+    assert.equal(cfgOf(fork).repo, 'someone/Schematic_Editor');
+    // a config.json it cannot read as text (empty) or cannot write (read-only): the install goes on, the file stays
+    const empty = path.join(out, 'empty');
+    fs.mkdirSync(empty);
+    fs.writeFileSync(path.join(empty, 'config.json'), '');
+    let r = spawnSync(exe, ['-Root', empty, '-NoShortcuts', '-NoLaunch', '-Update'], { input: '', encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(path.join(empty, 'config.json'), 'utf8'), '');
+    const ro = path.join(out, 'readonly'), roCfg = path.join(ro, 'config.json');
+    fs.mkdirSync(ro);
+    fs.writeFileSync(roCfg, '{ "repo": "emre-gurpinar/Schematic_Editor", "autoUpdate": true }');
+    fs.chmodSync(roCfg, 0o444);
+    try {
+      r = spawnSync(exe, ['-Root', ro, '-NoShortcuts', '-NoLaunch', '-Update'], { input: '', encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /config\.json/, 'it says the file was left as it was');
+      assert.equal(cfgOf(ro).repo, 'emre-gurpinar/Schematic_Editor');
+    } finally { fs.chmodSync(roCfg, 0o666); }
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+});
+
+test('nothing in the editor or its installer names the repository by its old address', () => {
+  const found = [];
+  const walk = d => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (/\.(js|ps1|vbs|cmd|html|css|md|yml|py|cs)$/.test(e.name) && !/vendor/.test(f)) {
+        fs.readFileSync(f, 'utf8').split('\n').forEach((l, i) => {
+          // install.ps1 may name it once more: to move an old install's config to the new address
+          if (/emre-gurpinar\/Schematic_Editor/i.test(l) && !/old address/i.test(l)) found.push(`${path.relative(ROOT, f)}:${i + 1}`);
+        });
+      }
+    }
+  };
+  for (const d of ['web', 'installer', '.github']) walk(path.join(ROOT, d));
+  for (const f of ['README.md', 'RELEASING.md']) {
+    fs.readFileSync(path.join(ROOT, f), 'utf8').split('\n').forEach((l, i) => { if (/emre-gurpinar\/Schematic_Editor/i.test(l)) found.push(`${f}:${i + 1}`); });
+  }
+  assert.deepEqual(found, []);
+});
+
 test('a tag that does not match web/version.js is refused', () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'se-rel-'));
   try {

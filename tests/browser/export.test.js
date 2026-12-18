@@ -46,7 +46,11 @@ test('a 20 × 10 box drawn with the B tool exports, the drawing alone, as its ou
   const x = await exported(page, { scope: 'drawing', margin: 0 });
   assert.ok(near(x.w, 20 * G + LW) && near(x.h, 10 * G + LW), `the drawing alone: ${x.w} × ${x.h} mm`);
   assert.ok(near(x.vb[0], 10 * G - LW / 2) && near(x.vb[1], 10 * G - LW / 2), `it starts at ${x.vb.slice(0, 2)}`);
-  // the page ('Fit to drawing') adds its 2 mm margin all round
+  // the page: a new drawing's, US Letter landscape
+  const letter = await exported(page, { scope: 'page' });
+  assert.ok(near(letter.w, 279.4) && near(letter.h, 215.9), `the Letter page: ${letter.w} × ${letter.h} mm`);
+  // 'Fit to drawing' adds its 2 mm margin all round
+  await page.evaluate(() => { SE.ed.doc.page.size = 'fit'; SE.ed.changed('page'); });
   const p = await exported(page, { scope: 'page' });
   assert.ok(near(p.w, 20 * G + LW + 4) && near(p.h, 10 * G + LW + 4), `the page: ${p.w} × ${p.h} mm`);
   assert.deepEqual(await dialogSays(page), { drawing: '26.7 × 13.5 mm', page: '30.7 × 17.5 mm' });
@@ -101,6 +105,7 @@ test('an Amca logo placed from the palette exports at its own size and one line 
   const x = await exported(page, { scope: 'drawing', margin: 0 });
   // the wordmark fills its picture to within 0.02 mm
   assert.ok(near(x.w, own[0] + LW, 0.02) && near(x.h, own[1] + LW, 0.02), `the drawing alone: ${x.w} × ${x.h} mm for a ${own[0].toFixed(2)} × ${own[1].toFixed(2)} mm logo`);
+  await page.evaluate(() => { SE.ed.doc.page.size = 'fit'; SE.ed.changed('page'); });     // the page fitted to it
   const p = await exported(page, { scope: 'page' });
   assert.ok(near(p.w, x.w + 4) && near(p.h, x.h + 4), `the page: ${p.w} × ${p.h} mm`);
   assert.deepEqual(errors, []);

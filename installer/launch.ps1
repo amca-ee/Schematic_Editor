@@ -34,7 +34,7 @@ try {
     try { $version = (Get-Content -Raw -LiteralPath (Join-Path $Root 'version.txt')).Trim() } catch { }
     $cfg = $null
     try { $cfg = Get-Content -Raw -LiteralPath (Join-Path $Root 'config.json') | ConvertFrom-Json } catch { }
-    $repo = 'emre-gurpinar/Schematic_Editor'
+    $repo = 'amca-ee/Schematic_Editor'
     if ($cfg -and $cfg.repo) { $repo = [string]$cfg.repo }
     $auto = -not ($cfg -and $cfg.autoUpdate -eq $false)
     $api = 'https://api.github.com'

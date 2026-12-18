@@ -309,6 +309,19 @@
     }
     return lib.examples;
   };
+  // The sheet's drawings that are not symbols (lab equipment, waveforms, hardware, icons, ladder logic), built from
+  // the active library when first wanted.
+  E.drawings = () => {
+    const lib = E.lib;
+    if (!lib) return [];
+    if (!lib.drawings) {
+      try { lib.drawings = lib.svg && SE.drawings ? SE.drawings.build(lib.svg, lib) : []; }
+      catch (e) { console.error('drawings', e); lib.drawings = []; }
+    }
+    return lib.drawings;
+  };
+  // An example or a drawing by its id (a drawing's starts with d:); both go in the same way.
+  E.exampleById = id => (String(id).startsWith('d:') ? E.drawings() : E.examples()).find(x => x.id === id);
   // An example into the drawing, new and selected: centred on a point (grid), else beside what is drawn (or in the
   // view's middle when nothing is), so that none of its pins meets something already there.
   function insertExample(ex, at) {
@@ -549,12 +562,10 @@
   }
   E.setTool = setTool;
   const HINTS = {
-    select: 'Click to select, drag to move. Drag from a pin to draw a wire. Double-click a part to name it.',
+    select: 'Click to select, drag to move. Drag from a pin to draw a wire. Double-click a text, a label or a part to edit it.',
     wire: 'Click to start and to bend; click a pin or a wire to end. Esc or double-click ends here.',
-    voltage: 'Drag from + to − (or click twice).',
-    current: 'Drag in the current\'s direction along a wire (or click twice).',
-    arrow: 'Drag from the tail to the head.',
-    text: 'Click where the text starts. _ for an index, ^ for an exponent: U_{in}, i_L.',
+    arrow: 'Drag from the tail to the head (or click twice), then type its label.',
+    text: 'Click where the text starts and type; Enter ends it. _ for an index, ^ for an exponent: U_{in}, i_L.',
     box: 'Drag a box.',
     place: 'Click to place; R rotates, H and V mirror; Shift keeps placing; Esc stops.',
   };
@@ -740,7 +751,12 @@
   }
   E.finishWire = finishWire;
 
+  // What is to happen once the button that is down comes up: an edit box opened while it is down would lose the
+  // focus to the drawing (the press puts it there), and the keys typed right after the click with it.
+  let pressing = false, onUp = null;
+  const afterClick = fn => { if (pressing) onUp = fn; else fn(); };
   function down(ev) {
+    pressing = true; onUp = null;
     // What was clicked, read before the focus moves: leaving a field of the panel commits it, which redraws the
     // drawing and takes the clicked element out of it.
     const tg = ev.target;
@@ -764,7 +780,7 @@
     const t = E.tool;
     if (t === 'place') { placePart(sg, ev.shiftKey); return; }
     if (t === 'wire') { wireClick(E.hot || sg, ev.detail >= 2); return; }
-    if (t === 'voltage' || t === 'current' || t === 'arrow') {
+    if (t === 'arrow') {
       const p = snap(g, 0.5);
       if (E.drag && E.drag.type === 'newArrow') { makeArrow(E.drag.a, p); E.drag = null; return; }
       E.drag = { type: 'newArrow', a: p, cur: p, moved: false };
@@ -773,8 +789,7 @@
     if (t === 'box') { E.drag = { type: 'newBox', a: sg, cur: sg }; return; }
     if (t === 'text') {
       const p = snap(g, 0.25);
-      addItem({ t: 'text', x: p[0], y: p[1], text: 'Text', italic: false });
-      emit('editText');
+      afterClick(() => editInPlace(null, p));
       return;
     }
     // select tool
@@ -1055,6 +1070,8 @@
   }
 
   function up(ev) {
+    pressing = false;
+    if (onUp) { const fn = onUp; onUp = null; fn(); }
     const D = E.drag;
     if (svg.hasPointerCapture && svg.hasPointerCapture(ev.pointerId)) svg.releasePointerCapture(ev.pointerId);
     if (E.wireByDrag && E.wire) {        // a wire dragged out of a pin ends where the button is released
@@ -1159,13 +1176,142 @@
 
   function makeArrow(a, b) {
     if (SE.same(a, b)) return;
-    const kind = E.tool;
-    const it = { t: 'arrow', kind, a, b, label: '' };
-    if (kind === 'voltage') it.color = '@voltage';
-    else if (kind === 'current') it.color = '@current';
-    addItem(it);
-    emit('editLabel');
+    const it = addItem({ t: 'arrow', a, b, label: '' });
+    afterClick(() => editInPlace(it));                 // its label, typed where it goes
   }
+
+  // ------------------------------------------------------------ editing a text where it is drawn
+  // A double-click on a text, a box, an arrow or a part opens an edit box over its text, label or name. What is typed
+  // goes into the drawing as it is typed, so that it is saved and the properties show it, as one undo step: Enter or a
+  // click elsewhere ends it, Escape puts it back as it was. Shift+Enter starts a new line in a text or a box; a name
+  // and a label are one line. The Text tool opens one where it is clicked: what is typed there becomes a new text,
+  // nothing if nothing is.
+  const FIELD = { text: 'text', box: 'text', arrow: 'label', part: 'name' };
+  const ONE_LINE = { name: true, label: true };
+  let ip = null;                                     // the edit box that is open
+  // The text as the drawing draws it, hidden while the edit box is over it
+  const hideRule = it => {
+    const id = `[data-id="${CSS.escape(it.id)}"]`;
+    return (it.t === 'text' ? `#drawing text${id}` : it.t === 'part' ? `#drawing text${id}[data-part="label"]`
+      : it.t === 'arrow' ? `#drawing ${id} text[data-part="label"]` : `#drawing ${id} text`) + ' { visibility: hidden; }';
+  };
+  // Where an item's text goes: its first baseline (mm), its anchor and font, as the drawing draws it.
+  function textPlace(it) {
+    const R = SE.render, doc = E.doc;
+    if (it.t === 'text') return { x: it.x * G, y: it.y * G, anchor: it.anchor || 'start', font: R.fontOf(doc, it) };
+    if (it.t === 'box') {
+      const font = R.fontOf(doc, it), lh = font.size * 1.25, n = Math.max(1, String(it.text || '').split('\n').length);
+      return { x: (it.x + it.w / 2) * G, y: (it.y + it.h / 2) * G - (n * lh) / 2 + font.size * 0.85, anchor: 'middle', font };
+    }
+    if (it.t === 'arrow') return R.arrowLabelPlace(doc, it);
+    // a part: where its name goes, the first line of its label (drawn here with a name, if it has none)
+    const m = R.partLabels(doc, Object.assign({}, it, { name: it.name || 'X', showName: true }), 'export')
+      .match(/<text x="([-\d.e]+)" y="([-\d.e]+)"[^>]*?text-anchor:(\w+)/);
+    return m ? { x: +m[1], y: +m[2], anchor: m[3], font: R.fontOf(doc, it) } : null;
+  }
+  // The edit box over an item's text (it), or for a new text at a point (at, grid). False if it has no text to edit.
+  function editInPlace(it, at) {
+    closeInPlace(true);
+    const key = it ? FIELD[it.t] : 'text';
+    if (it && (!key || it.locked || !M.byId(E.doc, it.id))) return false;
+    const p = textPlace(it || { t: 'text', x: at[0], y: at[1] });
+    if (!p) return false;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return false;
+    const pt = svg.createSVGPoint();
+    pt.x = p.x; pt.y = p.y;
+    const c = pt.matrixTransform(ctm), stage = svg.parentNode.getBoundingClientRect();
+    const px = Math.max(12, p.font.size * ctm.a);
+    const n = document.createElement('textarea');
+    n.className = 'inplace';
+    n.spellcheck = false;
+    n.setAttribute('aria-label', it ? (key === 'name' ? 'Name' : key === 'label' ? 'Label' : 'Text') : 'New text');
+    n.value = it ? String(it[key] || '') : '';
+    n.rows = Math.max(1, n.value.split('\n').length);
+    const shift = p.anchor === 'middle' ? 'translateX(-50%)' : p.anchor === 'end' ? 'translateX(-100%)' : '';
+    Object.assign(n.style, { left: `${c.x - stage.left}px`, top: `${c.y - stage.top - px * 1.02}px`, fontSize: `${px}px`, fontFamily: p.font.css,
+      textAlign: p.anchor === 'middle' ? 'center' : p.anchor === 'end' ? 'right' : 'left', transform: shift });
+    svg.parentNode.appendChild(n);
+    const hide = document.createElement('style');
+    if (it) hide.textContent = hideRule(it);
+    document.head.appendChild(hide);
+    const s = ip = { id: it && it.id, key, at, n, hide, step: null, made: false };
+    n.addEventListener('input', () => {
+      if (ONE_LINE[key] && /[\r\n]/.test(n.value)) {   // a name or a label is one line: lines pasted into it are joined
+        const end = n.value.length - n.selectionEnd;
+        n.value = n.value.replace(/[ \t]*[\r\n]+[ \t]*/g, ' ');
+        const c = Math.max(0, n.value.length - end);
+        n.setSelectionRange(c, c);
+      }
+      n.rows = Math.max(1, n.value.split('\n').length);
+      typed(s);
+    });
+    n.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && (!ev.shiftKey || ONE_LINE[key]) && !ev.isComposing) { ev.preventDefault(); closeInPlace(true); svg.focus({ preventScroll: true }); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); closeInPlace(false); svg.focus({ preventScroll: true }); }
+    });
+    // A click elsewhere ends it; another window coming to the front does not (the box has the keys again when this
+    // one is back)
+    n.addEventListener('blur', () => { if (ip === s && document.hasFocus()) closeInPlace(true); });
+    n.focus({ preventScroll: true });
+    n.select();
+    return true;
+  }
+  // What the edit box holds, into the drawing. The first change makes the undo step, and a new text's item (selected,
+  // so that the properties are its own).
+  function typed(s) {
+    if (ip !== s) return;
+    const v = s.n.value.replace(/\n+$/, '');
+    let it = s.id ? M.byId(E.doc, s.id) : null;
+    if (s.id ? !it || String(it[s.key] || '') === v : !v.trim()) return;
+    if (!s.step) {
+      const st = { redo: E.redoStack, dirty: E.dirty, sel: [...E.sel] };
+      st.out = checkpoint();
+      s.step = st;
+    }
+    if (it) it[s.key] = v;
+    else {
+      it = { t: 'text', id: SE.uid('t'), x: s.at[0], y: s.at[1], text: v, italic: false };
+      E.doc.items.push(it);
+      s.id = it.id; s.made = true;
+      s.hide.textContent = hideRule(it);
+    }
+    changed('text');
+    if (s.made && !(E.sel.size === 1 && E.sel.has(it.id))) select([it.id]);
+  }
+  // The undo step an edit made, taken back: it changed nothing (or Escape took it back)
+  function dropStep(st) {
+    E.hist.pop();
+    if (st.out != null) E.hist.unshift(st.out);
+    E.redoStack = st.redo;
+    if (E.dirty !== st.dirty) { E.dirty = st.dirty; emit('dirty'); }
+  }
+  // Closes the edit box: keep, what was typed stays (one undo step, none if it is as it was; an emptied text goes in
+  // it); else the drawing is as it was before.
+  function closeInPlace(keep) {
+    const s = ip;
+    if (!s) return;
+    ip = null;
+    s.n.remove(); s.hide.remove();
+    const st = s.step;
+    if (st && !keep) {
+      E.doc = JSON.parse(E.hist[E.hist.length - 1]);
+      E.sel.clear(); st.sel.forEach(id => E.sel.add(id)); pruneSel();
+      changed('revert'); emit('sel');
+      dropStep(st);
+    } else if (st) {
+      const it = M.byId(E.doc, s.id);
+      if (it && it.t === 'text' && !String(it.text || '').trim()) {          // an emptied text goes
+        E.doc.items = E.doc.items.filter(i => i !== it);
+        E.sel.delete(it.id);
+        changed('delete'); emit('sel');
+      }
+      if (E.hist[E.hist.length - 1] === snapshot()) dropStep(st);           // as it was: no step
+    }
+    if ((s.made || !s.id) && E.tool === 'text') setTool('select');
+  }
+  E.editInPlace = editInPlace;
+  E.closeInPlace = closeInPlace;
 
   function dbl(ev) {
     if (E.tool === 'wire') { if (E.wire) finishWire(); return; }
@@ -1175,11 +1321,12 @@
     const it = hit && M.byId(E.doc, hit.getAttribute('data-id'));
     if (!it || it.locked) return;
     select([it.id]);
-    emit(it.t === 'text' || it.t === 'box' ? 'editText' : 'editLabel');
+    if (!editInPlace(it)) emit(it.t === 'text' || it.t === 'box' ? 'editText' : 'editLabel');
   }
 
   function wheel(ev) {
     ev.preventDefault();
+    closeInPlace(true);                                // the edit box stays where the text was: keep it, and zoom
     const r = svg.getBoundingClientRect();
     if (ev.shiftKey && !ev.ctrlKey) { E.view.x += ev.deltaY / E.view.s; setView(); return; }
     const k = Math.exp(-ev.deltaY * (ev.deltaMode === 1 ? 0.05 : 0.0015));
@@ -1237,13 +1384,11 @@
       case 'h': case 'H': turnSel('h'); return;
       case 'v': case 'V': turnSel('v'); return;
       case 'w': case 'W': setTool('wire'); return;
-      case 'u': case 'U': setTool('voltage'); return;
-      case 'i': case 'I': setTool('current'); return;
       case 'a': case 'A': setTool('arrow'); return;
       case 'b': case 'B': setTool('box'); return;
       case 't': case 'T': {
         const s = E.selected();
-        if (s.length === 1) { ev.preventDefault(); emit(s[0].t === 'text' || s[0].t === 'box' ? 'editText' : 'editLabel'); return; }
+        if (s.length === 1) { ev.preventDefault(); if (!editInPlace(s[0])) emit(s[0].t === 'text' || s[0].t === 'box' ? 'editText' : 'editLabel'); return; }
         setTool('text'); return;
       }
       case '#': toggleGrid(); return;
@@ -1269,6 +1414,7 @@
 
   // ------------------------------------------------------------ documents
   function load(doc, name, handle) {
+    closeInPlace(true);                                // an edit box open on the drawing before: it ends there
     E.doc = M.migrate(doc);
     E.fileName = name || '';
     E.fileHandle = handle || null;
@@ -1312,7 +1458,7 @@
       const exId = ev.dataTransfer.getData('text/x-example');
       if (exId) {
         ev.preventDefault();
-        insertExample(E.examples().find(x => x.id === exId), gridOf(world(ev)));
+        insertExample(E.exampleById(exId), gridOf(world(ev)));
         return;
       }
       const lg = ev.dataTransfer.getData('text/x-logo');

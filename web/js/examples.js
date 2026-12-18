@@ -257,7 +257,7 @@
           let ref = hit.s.id;
           if (hit.drawn) { const v = variantOf(el, hit, doc, symEls); out.symbols[v.id] = out.symbols[v.id] || v; ref = v.id; }
           const fm = hit.turn ? L.mul(tm, hit.turn) : tm;          // the copy's frame, turned back if it was turned
-          out.push({ kind: 'use', ref, m: L.mul(fm, [1, 0, 0, 1, hit.t[0], hit.t[1]]), owner });
+          out.push({ kind: 'use', ref, m: L.mul(fm, [1, 0, 0, 1, hit.t[0], hit.t[1]]), owner, grp: el });
           if (!hit.drawn) for (const [a, b] of hit.extra) out.push({ kind: 'path', el: null, tm, owner, subs: [{ pts: [L.ap(fm, a), L.ap(fm, b)], kinds: ['L'], closed: false }], stroke: '#000000', filled: false, dash: false, marker: false });
           return;
         }
@@ -271,7 +271,7 @@
         const ref = (el.getAttribute('href') || el.getAttributeNS(XLINK, 'href') || '').replace(/^#/, '');
         const um = L.mul(tm, [1, 0, 0, 1, +el.getAttribute('x') || 0, +el.getAttribute('y') || 0]);
         const target = ref && doc.getElementById(ref);
-        if (target && local(target) === 'symbol') out.push({ kind: 'use', ref, m: um, owner });
+        if (target && local(target) === 'symbol') out.push({ kind: 'use', ref, m: um, owner, grp: el });
         else if (target && depth < 8) walk(target, um, depth + 1, owner || el);
         return;
       }
@@ -306,7 +306,7 @@
         }));
         return;
       }
-      if (tag === 'text') out.push(Object.assign(textRecord(el, tm), { owner }));
+      if (tag === 'text') out.push(Object.assign(textRecord(el, tm), { owner, el, tm }));
     };
     walk(root, [1, 0, 0, 1, 0, 0], 0, null);
     return out;
@@ -856,16 +856,94 @@
       dots: crossed.dots.map(moved), opened: crossed.fixes.map(f => ({ how: f.how, at: moved(f.at) })) };
   }
 
+  // Every text of the sheet, where it is (sheet mm): what the captions are looked up in.
+  function captions(doc) {
+    const ctm = el => { const chain = []; for (let n = el; n && n.nodeType === 1; n = n.parentNode) chain.unshift(n); return chain.reduce((m, n) => L.mul(m, L.parseTransform(n.getAttribute('transform'))), [1, 0, 0, 1, 0, 0]); };
+    return Array.from(doc.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'text')).map(el => textRecord(el, ctm(el)));
+  }
+  // The caption a table row belongs to: the text that starts with it.
+  const captionOf = (texts, caption) => texts.find(t => t.raw.replace(/\s/g, '').startsWith(caption.replace(/\s/g, '')));
+
+  // ------------------------------------------------------------ one drawing as one Graphic
+  // What scan found of one drawing of the sheet (a scope, a sine wave, a ladder contact) as one Graphic (a shape item,
+  // in grid units): its elements kept as drawn, in its own frame. o.texts 'items': its texts come as texts of their
+  // own (an axis's f(t), to edit), else they are part of the drawing. o.leads: it takes wires where its outermost
+  // horizontal lines end (a contact's two leads), and those ends are on the grid. Returns { items, w, h }.
+  function graphic(list, lib, o) {
+    o = o || {};
+    // (a text with nothing in it stays out: the browser puts its box at the origin)
+    const drawn = list.filter(r => !(r.kind === 'text' && (o.texts === 'items' || !r.lines.join('').trim())));
+    let bb = null;
+    for (const r of drawn) bb = SE.union(bb, boxOf(r, lib));
+    if (!bb) return null;
+    // the grid it sits on: where its leads end, else its corner
+    let off = [0, 0];
+    const leads = [];
+    if (o.leads) {
+      for (const r of drawn) {
+        if (r.kind !== 'path' || !r.stroke || r.filled) continue;
+        for (const sp of r.subs) {
+          if (sp.pts.length !== 2 || Math.abs(sp.pts[0][1] - sp.pts[1][1]) > 0.01) continue;
+          for (const p of sp.pts) if (Math.abs(p[0] - bb[0]) < 0.05 || Math.abs(p[0] - bb[2]) < 0.05) leads.push(p);
+        }
+      }
+      leads.sort((a, b) => a[0] - b[0]);
+      if (leads.length) off = [((leads[0][0] / G) % 1 + 1) % 1, ((leads[0][1] / G) % 1 + 1) % 1];
+    }
+    const O = [Math.floor(bb[0] / G - off[0] + 1e-6), Math.floor(bb[1] / G - off[1] + 1e-6)];
+    const Omm = [(O[0] + off[0]) * G, (O[1] + off[1]) * G];
+    const back = [1, 0, 0, 1, -Omm[0], -Omm[1]];
+    let markup = '';
+    for (const r of drawn) {
+      if (r.kind === 'use') {
+        const sy = lib.byId[r.ref];
+        if (!sy) continue;
+        markup += `<g transform="${mtx(L.mul(back, L.mul(r.m, [1, 0, 0, 1, sy.origin[0], sy.origin[1]])))}">${sy.markup}</g>`;
+        continue;
+      } else if (r.el) markup += `<g transform="${mtx(L.mul(back, r.tm))}">${clean(r.el)}</g>`;
+      else for (const sp of r.subs || []) {                    // a line of a copy that its symbol does not draw
+        markup += `<path d="M${sp.pts.map(p => SE.f(p[0] - Omm[0]) + ',' + SE.f(p[1] - Omm[1])).join(' L')}" style="fill:none;stroke:#000000;stroke-width:${SE.STYLE.stroke}"/>`;
+      }
+    }
+    const box = [bb[0] / G - off[0] - O[0], bb[1] / G - off[1] - O[1], bb[2] / G - off[0] - O[0], bb[3] / G - off[1] - O[1]].map(v => +v.toFixed(3));
+    const it = { t: 'shape', x: O[0], y: O[1], r: 0, m: false, markup, box };
+    const pins = [];
+    for (const p of leads) {
+      const q = [p[0] / G - off[0] - O[0], p[1] / G - off[1] - O[1]].map(v => Math.abs(v - Math.round(v)) < 0.1 ? Math.round(v) : +v.toFixed(4));
+      if (!pins.some(x => SE.same(x, q))) pins.push(q);
+    }
+    if (pins.length) it.pins = pins;
+    const items = [it];
+    if (o.texts === 'items') {
+      for (const r of list) {
+        if (r.kind !== 'text' || r.turned || !r.lines.join('').trim()) continue;
+        const t = { t: 'text', x: +(r.p[0] / G - off[0]).toFixed(3), y: +(r.p[1] / G - off[1]).toFixed(3), text: r.lines.join('\n'), italic: r.italic };
+        if (r.anchor !== 'start') t.anchor = r.anchor;
+        if (Math.abs(r.size - SE.STYLE.font) > 0.05) t.fs = +r.size.toFixed(4);
+        items.push(t);
+      }
+    }
+    // to the origin
+    const doc = { symbols: {}, items };
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const i of items) {
+      const b = SE.model.bounds(doc, i);
+      x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]);
+    }
+    const d = [-Math.floor(x0), -Math.floor(y0)];
+    for (const i of items) SE.model.translate(i, d);
+    return { items, w: Math.ceil(x1) - Math.floor(x0), h: Math.ceil(y1) - Math.floor(y0) };
+  }
+
   // All examples of the sheet that can be found; lib is the library built from the same sheet.
   function build(svgText, lib, DOMParserImpl) {
     const DP = DOMParserImpl || DOMParser;
     const doc = new DP().parseFromString(svgText, 'image/svg+xml');
     // the captions first (where each example is), then only those parts of the sheet
-    const ctm = el => { const chain = []; for (let n = el; n && n.nodeType === 1; n = n.parentNode) chain.unshift(n); return chain.reduce((m, n) => L.mul(m, L.parseTransform(n.getAttribute('transform'))), [1, 0, 0, 1, 0, 0]); };
-    const texts = Array.from(doc.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'text')).map(el => textRecord(el, ctm(el)));
+    const texts = captions(doc);
     const found = [];
     for (const [id, name, caption, was, box] of TABLE) {
-      const cap = texts.find(t => t.raw.replace(/\s/g, '').startsWith(caption.replace(/\s/g, '')));
+      const cap = captionOf(texts, caption);
       if (!cap) continue;
       const dx = cap.p[0] - was[0], dy = cap.p[1] - was[1];
       found.push({ id, name, cap, R: [box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy] });
@@ -894,5 +972,5 @@
     return out;
   }
 
-  SE.examples = { TABLE, build, scan, convert };
+  SE.examples = { TABLE, build, scan, convert, captions, captionOf, boxOf, graphic };
 })(typeof window !== 'undefined' ? (window.SE = window.SE || {}) : module.exports);

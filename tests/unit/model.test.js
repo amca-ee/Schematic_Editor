@@ -15,6 +15,18 @@ test('a new drawing uses the sheet\'s line width and draws symbols as drawn', ()
   assert.equal(d.symbolLineWidth, null);
 });
 
+test('a new drawing is on a US Letter page, landscape; a file from before pages keeps the page fitted to it', () => {
+  const d = SE.model.newDoc();
+  assert.equal(d.page.size, 'Letter');
+  assert.equal(d.page.orient, 'landscape');
+  assert.deepEqual(plain(SE.model.pageRect(d, [10, 10, 40, 30])), [0, 0, 279.4, 215.9]);
+  // a file that names no page size was drawn on a page fitted to the drawing
+  const old = SE.model.migrate({ format: M.FORMAT, version: 1, items: [], symbols: {} });
+  assert.equal(old.page.size, 'fit');
+  assert.equal(SE.model.migrate({ format: M.FORMAT, version: 1, items: [], symbols: {}, page: { margin: 4 } }).page.size, 'fit');
+  assert.equal(SE.model.migrate({ format: M.FORMAT, version: 1, items: [], symbols: {}, page: { size: 'A4', orient: 'portrait' } }).page.size, 'A4');
+});
+
 test('junction dots: a T gets one, a corner and two meeting ends do not', () => {
   const d = sampleDoc(SE);
   d.items.push(wire('a', [[0, 0], [10, 0]]), wire('b', [[5, 0], [5, 6]]));   // T at (5,0)

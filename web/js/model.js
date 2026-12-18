@@ -14,7 +14,7 @@
       symbolFont: '',                                         // '' = as drawn in the sheet
       lineWidth: SE.STYLE.stroke,                             // wires, arrows, boxes (mm)
       symbolLineWidth: null,                                  // symbols' lines (mm); null = as drawn (0.265 mm)
-      page: { size: 'fit', orient: 'landscape', w: 160, h: 100, margin: 2 },
+      page: { size: 'Letter', orient: 'landscape', w: 160, h: 100, margin: 2 },   // US Letter, 11 x 8.5 in
       background: '@paper',                                   // the page's colour; 'none' = transparent
       symbols: {},                                            // copies of the symbols used: a drawing keeps its own
       items: [],
@@ -28,7 +28,7 @@
     const base = newDoc();
     const out = Object.assign(base, d);
     out.font = Object.assign(base.font, d.font || {});
-    out.page = Object.assign(newDoc().page, d.page || {});
+    out.page = Object.assign(newDoc().page, { size: 'fit' }, d.page || {});   // with no size named: fitted, as it was drawn
     out.items = (d.items || []).filter(it => it && it.id && it.t);
     out.symbols = d.symbols || {};
     out.version = VERSION;

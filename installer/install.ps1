@@ -79,7 +79,20 @@ foreach ($f in @('launch.ps1', 'launch.vbs', 'edge.ps1', 'shelllink.ps1', 'unins
 }
 $cfg = Join-Path $Root 'config.json'
 if (-not (Test-Path -LiteralPath $cfg)) {
-    '{ "repo": "emre-gurpinar/Schematic_Editor", "autoUpdate": true }' | Set-Content -LiteralPath $cfg -Encoding ASCII
+    '{ "repo": "amca-ee/Schematic_Editor", "autoUpdate": true }' | Set-Content -LiteralPath $cfg -Encoding ASCII
+} else {
+    # the repository moved to amca-ee: an install that still has the old address follows it (a config.json that
+    # cannot be read or written stays as it is: the install goes on)
+    $old = '"emre-gurpinar/Schematic_Editor"'    # the old address
+    try {
+        $text = Get-Content -Raw -LiteralPath $cfg
+        if ($text) {
+            $moved = [regex]::Replace($text, [regex]::Escape($old), '"amca-ee/Schematic_Editor"', 'IgnoreCase')
+            if ($moved -ne $text) { Set-Content -LiteralPath $cfg -Value $moved.TrimEnd() -Encoding ASCII }
+        }
+    } catch {
+        Write-Host ('config.json left as it was: ' + $_.Exception.Message) -ForegroundColor Yellow
+    }
 }
 
 # ---------------------------------------------------------------- 4. shortcuts and the Apps entry
@@ -125,7 +138,7 @@ if ($appsEntry) {
         DisplayName = 'Schematic Editor'; DisplayVersion = $Version; Publisher = 'Amca';
         DisplayIcon = (Join-Path $Root 'schematic.ico'); InstallLocation = $Root;
         UninstallString = ('"' + $ps + '" -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $Root 'uninstall.ps1') + '"');
-        URLInfoAbout = 'https://github.com/emre-gurpinar/Schematic_Editor'
+        URLInfoAbout = 'https://github.com/amca-ee/Schematic_Editor'
     }
     foreach ($k in $props.Keys) { Set-ItemProperty -Path $key -Name $k -Value $props[$k] }
     Set-ItemProperty -Path $key -Name NoModify -Value 1 -Type DWord
