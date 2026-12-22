@@ -33,6 +33,10 @@ param(
     [int]$WatchPid = 0,
     [string]$Root = ''
 )
+# Started from PowerShell 7 (its terminal, a step on GitHub's runners), Windows PowerShell inherits its module path
+# and looks there first for the modules it loads as a command is first used: PowerShell 7's, which it cannot use
+# (Get-FileHash "is not recognized"). Its own modules first, for this script and what it starts.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -249,13 +253,19 @@ function Wait-Package($p, [long]$ms) {
                 $parts = $line.Trim() -split '\s+\*?', 2
                 if ($parts.Count -eq 2 -and $parts[1] -eq $p.Name) { $want = $parts[0] }
             }
-            $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash
+            $got = Get-Sha256 $zipPath
             if (-not $want -or $want.ToLowerInvariant() -ne $got.ToLowerInvariant()) { throw ('checksum of ' + $p.Name + ' does not match SHA256SUMS.txt') }
             Expand-Archive -LiteralPath $zipPath -DestinationPath (Join-Path $p.Dir 'pkg') -Force
             $p.Ready = $true
         }
         return $true
     } catch { Remove-Package $p.Dir; throw }
+}
+# A file's SHA-256 (hex), by .NET itself: no module to load
+function Get-Sha256([string]$path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $fs = [IO.File]::OpenRead($path)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '') } finally { $fs.Dispose(); $sha.Dispose() }
 }
 function Remove-Package([string]$dl) {
     if (-not $dl) { return }

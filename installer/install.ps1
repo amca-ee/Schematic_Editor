@@ -24,6 +24,10 @@ param(
     [switch]$NoLaunch,
     [switch]$Update                  # run by the launcher: keep the shortcuts the user has, no questions
 )
+# Started from PowerShell 7 (its terminal, a step on GitHub's runners), Windows PowerShell inherits its module path
+# and looks there first for the modules it loads as a command is first used: PowerShell 7's, which it cannot use
+# (Get-FileHash "is not recognized"). Its own modules first, for this script and what it starts.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath
 $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Pkg  = Split-Path -Parent $Here

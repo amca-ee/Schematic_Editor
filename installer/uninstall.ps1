@@ -10,6 +10,10 @@ param(
     [switch]$Yes,
     [switch]$NoShortcuts             # tests: only the folder (the shortcuts, the taskbar pin and the Apps entry are left)
 )
+# Started from PowerShell 7 (its terminal, a step on GitHub's runners), Windows PowerShell inherits its module path
+# and looks there first for the modules it loads as a command is first used: PowerShell 7's, which it cannot use
+# (Get-FileHash "is not recognized"). Its own modules first, for this script and what it starts.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath
 $ErrorActionPreference = 'Continue'
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
 Write-Host 'Schematic Editor uninstaller' -ForegroundColor White
