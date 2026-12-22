@@ -60,6 +60,17 @@
   SE.partBox = (box, it) => { const b = SE.xbox(box, it.r || 0, it.m), s = it.s || 1; return s === 1 ? b : b.map(v => v * s); };
   SE.union = (a, b) => !a ? b : !b ? a : [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
 
+  // A text field's beforeinput: a line break pasted from PowerPoint or Word (U+000B, U+000C) goes in as the space the
+  // drawing draws for it, put in by the browser's own editing so that Ctrl+Z in the field still undoes the paste (a
+  // value set from script would clear the field's undo). Other inputs (a drop) are cleaned after, on input.
+  SE.spaceBreaks = ev => {
+    if (ev.inputType !== 'insertFromPaste' && ev.inputType !== 'insertText' && ev.inputType !== 'insertReplacementText') return;
+    const s = ev.data != null ? ev.data : ev.dataTransfer ? ev.dataTransfer.getData('text/plain') : '';
+    if (!s || !/[\v\f]/.test(s)) return;
+    ev.preventDefault();
+    document.execCommand('insertText', false, s.replace(/[\v\f]/g, ' '));
+  };
+
   // Recolour a symbol's markup: black lines and fills take the part's colour (white and others stay).
   SE.recolor = (markup, color) => !color || /^#0{3}(0{3})?$/i.test(color) ? markup :
     markup.replace(/#000000\b|#000\b|(?<=[:"])black\b/gi, color);

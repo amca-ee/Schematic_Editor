@@ -456,6 +456,152 @@
     }
   }
 
+  // ------------------------------------------------------------ markup from outside
+  // A symbol's or a Graphic's markup goes into the page as it is (innerHTML), and a drawing file, the clipboard or a
+  // sheet brings its own: only plain SVG drawing is let through. Elements that draw, and their presentational
+  // attributes; no script, no event handler, no foreignObject, no link, no picture, no style element. No id and no
+  // reference at all (use, href, url()), as the editor's own markup has none: an id would take the name of one of the
+  // page's own elements (#props, #dlg: the panel and every dialog would stop working), and a <use> of a group of
+  // <use>s, a few levels deep, makes every redraw draw a million copies.
+  const MK_TAGS = new Set(['g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'title', 'desc']);
+  const MK_PROPS = ['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap',
+    'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset', 'opacity', 'clip-rule',
+    'color', 'display', 'visibility', 'overflow', 'font-family', 'font-size', 'font-style', 'font-weight', 'font-variant',
+    'font-stretch', 'line-height', 'letter-spacing', 'word-spacing', 'text-anchor', 'text-decoration', 'dominant-baseline',
+    'alignment-baseline', 'baseline-shift', 'paint-order', 'vector-effect', 'shape-rendering'];
+  const MK_STYLE = new Set(MK_PROPS);
+  const MK_ATTRS = new Set(MK_PROPS.concat(['style', 'd', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry',
+    'width', 'height', 'points', 'dx', 'dy', 'rotate', 'textLength', 'lengthAdjust', 'pathLength', 'transform', 'xml:space']));
+  const MK_TEXT = new Set(['text', 'tspan', 'title', 'desc']);       // the elements whose text is drawn (or read)
+  // The functions a value may use: colours and transforms (no url(): nothing in the markup has an id to point at).
+  const FN_OK = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'matrix', 'translate', 'scale', 'rotate', 'skewx', 'skewy']);
+  function valueOk(v) {
+    if (/[\\<>{}@]|\/\*|javascript:|expression/i.test(v)) return false;
+    // each '(' and the name before it (looked for in the few characters before: a long run of letters costs nothing)
+    for (let i = v.indexOf('('); i >= 0; i = v.indexOf('(', i + 1)) {
+      const fn = /[A-Za-z-]*\s*$/.exec(v.slice(Math.max(0, i - 24), i))[0].trim().toLowerCase();
+      if (!FN_OK.has(fn)) return false;
+    }
+    return true;
+  }
+  // Whether a declaration's quotes all close: one that does not had a ';' inside a quoted name, which CSS reads as part
+  // of the name and not as the end of the declaration (render.js's font rewrite stops at it, as this split does).
+  // (No backslash gets this far: valueOk.)
+  function quotesClose(s) {
+    let q = '';
+    for (const ch of s) { if (q) { if (ch === q) q = ''; } else if (ch === '"' || ch === "'") q = ch; }
+    return !q;
+  }
+  // A style attribute's declarations that may stay (all of them, or null when one may not: the strict check)
+  function styleKept(v, strict) {
+    const out = [];
+    for (const kv of v.split(';')) {
+      if (!kv.trim()) continue;
+      const i = kv.indexOf(':'), k = i < 0 ? '' : kv.slice(0, i).trim();
+      if (MK_STYLE.has(k) && valueOk(kv.slice(i + 1)) && quotesClose(kv)) out.push(kv);
+      else if (strict) return null;
+    }
+    return out.join(';');
+  }
+  function attrOk(k, v) {
+    if (!MK_ATTRS.has(k)) return false;
+    if (k === 'style') return styleKept(v, true) !== null;
+    return valueOk(v);
+  }
+  // The characters XML allows (XML 1.0's Char). Any other in a file's markup, as it is or by number (&#11;), would go
+  // into the exported SVG and make it a file no program opens.
+  const xmlChar = n => n === 9 || n === 10 || n === 13 || (n >= 0x20 && n <= 0xd7ff) || (n >= 0xe000 && n <= 0xfffd) ||
+    (n >= 0x10000 && n <= 0x10ffff);
+  const NOT_XML = /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  const NOT_XML_ALL = new RegExp(NOT_XML.source, 'g');
+  // A character by number that XML and HTML read alike: not one XML does not allow, and not &#x80; to &#x9F;, which
+  // HTML (the editor) reads as Windows-1252's (€, “ ”) and XML (the export) as control characters, drawn as nothing.
+  const refOk = n => xmlChar(n) && !(n >= 0x80 && n <= 0x9f);
+  // XML's own entities, and characters by number; anything else is not markup the editor writes.
+  const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  function unent(s) {
+    if (NOT_XML.test(s)) return null;
+    let bad = false;
+    const out = s.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z]+);|&/g, (m, e) => {
+      if (!e) { bad = true; return m; }
+      if (e[0] !== '#') { if (!ENT[e]) bad = true; return ENT[e] || m; }
+      const n = e[1] === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1);
+      if (!refOk(n)) { bad = true; return m; }
+      return String.fromCodePoint(n);
+    });
+    return bad ? null : out;
+  }
+  // The strict check, on the text itself: drawing elements only, each attribute allowed and quoted ("…"), text with
+  // XML's entities only; no comment, CDATA, processing instruction or doctype; between attributes only the spaces
+  // both read as spaces (space, tab, line breaks: not a no-break space or a form feed). What passes is read the same
+  // way as XML and as HTML (innerHTML), so what was checked is what the page and an exported SVG get.
+  function markupOk(m) {
+    if (typeof m !== 'string') return false;
+    const re = /<(\/?)([A-Za-z][\w:-]*)((?:[ \t\r\n]+[A-Za-z_][\w:.-]*="[^"<]*")*)[ \t\r\n]*(\/?)>|[^<]+/y;
+    const open = [];
+    re.lastIndex = 0;
+    while (re.lastIndex < m.length) {
+      const at = re.lastIndex, t = re.exec(m);
+      if (!t || t.index !== at) return false;
+      if (!t[2]) {                                       // text (and no ']]>': XML does not allow it in text)
+        if (unent(t[0]) === null || t[0].includes(']]>')) return false;
+        continue;
+      }
+      const tag = t[2];
+      if (t[1]) {                                        // an end tag
+        if (t[3] || t[4] || open.pop() !== tag) return false;
+        continue;
+      }
+      if (!MK_TAGS.has(tag) || (open.length && (open[open.length - 1] === 'title' || open[open.length - 1] === 'desc'))) return false;
+      const seen = new Set();
+      for (const a of t[3].matchAll(/([A-Za-z_][\w:.-]*)="([^"]*)"/g)) {
+        const v = unent(a[2]);
+        if (seen.has(a[1]) || v === null || !attrOk(a[1], v)) return false;
+        seen.add(a[1]);
+      }
+      if (!t[4]) open.push(tag);
+    }
+    return !open.length;
+  }
+  // What XML cannot read, made so: the characters it does not allow left out (as they are, or by number; also the
+  // numbers HTML reads otherwise), ']]>' written ']]&gt;'. The rest may still be drawing.
+  const readable = m => m.replace(NOT_XML_ALL, '')
+    .replace(/&#(x[0-9a-fA-F]+|\d+);/g, (r, e) => refOk(e[0] === 'x' ? parseInt(e.slice(1), 16) : +e) ? r : '')
+    .replace(/]]>/g, ']]&gt;');
+  // Markup that passes, as it is; else what XML cannot read made readable (as above), if that passes; else, in the
+  // page, what is left of it with the rest taken out (read as XML and written again: an element not allowed goes with
+  // what it holds, an attribute not allowed, an id for one, alone); in Node (no DOMParser), or what cannot be read,
+  // nothing.
+  function cleanMarkup(m, DOMParserImpl) {
+    if (typeof m !== 'string' || m === '') return '';
+    if (markupOk(m)) return m;
+    m = readable(m);
+    if (markupOk(m)) return m;
+    const DP = DOMParserImpl || (typeof DOMParser !== 'undefined' ? DOMParser : null);
+    if (!DP) return '';
+    const doc = new DP().parseFromString(`<svg xmlns="${SVGNS}" xmlns:xlink="${XLINK}">${m}</svg>`, 'image/svg+xml');
+    const root = doc.documentElement;
+    if (!root || local(root) !== 'svg' || doc.getElementsByTagName('parsererror').length) return '';
+    // (a character XML does not allow, if a reader lets one through, is left out here too)
+    const node = (n, parent) => {
+      if (n.nodeType === 3 || n.nodeType === 4) return MK_TEXT.has(parent) ? esc(n.nodeValue.replace(NOT_XML_ALL, '')) : '';
+      if (n.nodeType !== 1 || n.namespaceURI !== SVGNS || !MK_TAGS.has(n.localName)) return '';
+      if (parent === 'title' || parent === 'desc') return '';
+      const tag = n.localName;
+      let a = '';
+      for (const at of Array.from(n.attributes)) {
+        let v = at.value.replace(NOT_XML_ALL, '');
+        if (at.name === 'style') { v = styleKept(v, false); if (!v) continue; }
+        else if (!attrOk(at.name, v)) continue;
+        a += ` ${at.name}="${esc(v)}"`;
+      }
+      const body = Array.from(n.childNodes).map(c => node(c, tag)).join('');
+      return body ? `<${tag}${a}>${body}</${tag}>` : `<${tag}${a}/>`;
+    };
+    const out = Array.from(root.childNodes).map(c => node(c, 'svg')).join('');
+    return markupOk(out) ? out : '';
+  }
+
   // ------------------------------------------------------------ the library
   // fixes: { id: { pins | drop | add: [[gx, gy], ...] (grid units from the symbol's origin), name, group, hide } }
   function build(svgText, meta, fixes, DOMParserImpl) {
@@ -489,7 +635,8 @@
       const titled = !!(fx.name || t);
       seen[name] = (seen[name] || 0) + 1;
       if (seen[name] > 1) name += ' ' + seen[name];
-      const body = kids(el).map(serialize).join('');
+      // the sheet's own markup passes as it is; a sheet from elsewhere draws only what is plain drawing
+      const body = cleanMarkup(kids(el).map(serialize).join(''), DP);
       list.push({
         id, name, group: fx.group || (titled ? groupOf(raw) : groupOf(raw) === 'Other' ? 'Other' : groupOf(raw)),
         order, how,
@@ -505,5 +652,5 @@
     return { meta: Object.assign({ builder: BUILDER }, meta || {}), symbols: list, byId: byIdOut };
   }
 
-  SE.symlib = { G, BUILDER, GROUP_ORDER, build, parsePath, parseTransform, mul, ap, findPins, geometry, lattice, niceName, groupOf, inlineUses, expandMarkers, serialize };
+  SE.symlib = { G, BUILDER, GROUP_ORDER, build, parsePath, parseTransform, mul, ap, findPins, geometry, lattice, niceName, groupOf, inlineUses, expandMarkers, serialize, markupOk, cleanMarkup };
 })(typeof window !== 'undefined' ? (window.SE = window.SE || {}) : module.exports);

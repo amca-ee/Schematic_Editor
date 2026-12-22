@@ -23,7 +23,8 @@
   }
   function libLabel() {
     const m = E.lib.meta;
-    $('libBtn').textContent = `Symbols ${String(m.sha || '').slice(0, 7)} · ${String(m.date || '').slice(0, 10)}`;
+    // at the end of the status bar; its date goes on a narrow window (the title has it)
+    $('libBtn').innerHTML = `Symbols ${esc(String(m.sha || '').slice(0, 7))}<span class="date"> · ${esc(String(m.date || '').slice(0, 10))}</span>`;
     $('libBtn').title = `Symbol library: ${SE.update.REPO}, ${m.source === 'pulled' ? 'pulled from GitHub' : 'bundled with the editor'}\n${m.message || ''}\n${E.lib.symbols.length} symbols`;
   }
   function setLib(lib) {
@@ -33,16 +34,25 @@
   }
 
   // ------------------------------------------------------------ banner
-  function banner(html, buttons) {
-    const b = $('banner');
-    b.innerHTML = `<span class="msg">${html}</span>` + buttons.map((x, i) => `<button type="button" data-i="${i}"${i === 0 ? ' class="primary"' : ''}>${esc(x[0])}</button>`).join('');
-    b.hidden = false;
-    b.onclick = ev => {
+  // One bar per kind of news (key): the symbol library's and the editor's releases are both shown, each closed alone.
+  function banner(html, buttons, key) {
+    const box = $('banner');
+    key = key || 'note';
+    let bar = [...box.children].find(n => n.dataset.key === key);
+    if (!bar) { bar = document.createElement('div'); bar.className = 'bar'; bar.dataset.key = key; box.appendChild(bar); }
+    bar.innerHTML = `<span class="msg">${html}</span>` + buttons.map((x, i) => `<button type="button" data-i="${i}"${i === 0 ? ' class="primary"' : ''}>${esc(x[0])}</button>`).join('');
+    box.hidden = false;
+    bar.onclick = ev => {
       const n = ev.target.closest('button');
       if (!n) return;
       const fn = buttons[+n.dataset.i][1];
-      if (!fn || fn() !== false) b.hidden = true;
+      if (!fn || fn() !== false) unbanner(key);
     };
+  }
+  function unbanner(key) {
+    const box = $('banner');
+    for (const n of [...box.children]) if (n.dataset.key === key) n.remove();
+    box.hidden = !box.children.length;
   }
   A.banner = banner;
 
@@ -56,8 +66,12 @@
       const { newer, info } = await SE.update.check({ sha: m.sha, date: m.date });
       if (!newer) { if (manual) UI.toast(`The symbol library is up to date (${String(m.sha).slice(0, 7)}, ${String(m.date).slice(0, 10)}).`); return; }
       const what = `<b>The symbol library has an update</b>: “${esc(info.message)}” (${esc(info.date.slice(0, 10))}).`;
-      if (UI.settings.autoUpdate === 'pull' || manual === 'pull') await pullUpdate(info);
-      else banner(what, [['Update now', () => { pullUpdate(info); }], ['What changed', () => { window.open(SE.update.COMPARE(m.sha, info.sha)); return false; }], ['Later', null]]);
+      if (UI.settings.autoUpdate === 'pull' || manual === 'pull') { await pullUpdate(info); return; }
+      // asked first (Settings): a download that fails says why, and offers to try again
+      const offer = why => banner(what + (why ? ` <b>It could not be downloaded</b>: ${esc(why)}.` : ''),
+        [[why ? 'Try again' : 'Update now', () => { pullUpdate(info).catch(e => offer(e.message || String(e))); }],
+          ['What changed', () => { window.open(SE.update.COMPARE(m.sha, info.sha)); return false; }], ['Later', null]], 'symbols');
+      offer('');
     } catch (e) {
       if (manual) UI.toast('Could not check for symbol updates: ' + e.message, 5000);
       else console.warn('symbol update check:', e.message);
@@ -84,9 +98,283 @@
     const touches = d.changed.length && [...used].some(id => { const k = libId(id); return k && old.byId[k] && differs(lib.byId[k], old.byId[k]); });
     banner(`<b>Symbol library updated</b> to “${esc(info.message)}” (${esc(info.date.slice(0, 10))}): ${parts}.` +
       (touches ? ' This drawing keeps its own copies of the symbols it uses.' : ''),
-      (touches ? [['Use the new symbols in this drawing', () => { UI.refreshSymbols(); }]] : []).concat([['What changed', () => { window.open(SE.update.COMPARE(old.meta.sha, info.sha)); return false; }], ['OK', null]]));
+      (touches ? [['Use the new symbols in this drawing', () => { UI.refreshSymbols(); }]] : []).concat([['What changed', () => { window.open(SE.update.COMPARE(old.meta.sha, info.sha)); return false; }], ['OK', null]]), 'symbols');
   }
 
+  // ------------------------------------------------------------ the editor's releases
+  // The editor asks its repository for its latest release: at start (unless its launcher has just asked and says what
+  // it found), twice a day while it is open, and from About. The installed editor's launcher (launcher=auto) installs a
+  // newer release when the editor starts and, while it is open, within the hour: it says so in ../status.js, which the
+  // editor reads every minute, and the editor offers to restart into it. A copy that is not installed, or whose
+  // updates are off, is shown where to get a newer release.
+  const started = new URLSearchParams(location.search);
+  // launchers before 0.3.0 name no launcher=; they say updated= after installing a release (their updates were on)
+  const launcher = /^(auto|off)$/.test(started.get('launcher') || '') ? started.get('launcher') : started.get('updated') ? 'auto' : null;
+  // its launcher stays while it is open and says so in ../status.js (launcher=auto)
+  const watching = started.get('launcher') === 'auto';
+  // What the launcher found a moment ago, at this start (not on a reload, nor from an address kept since: a window
+  // restored by Edge)
+  const known = started.get('latest'), knownAt = +started.get('at');
+  const nav = ((performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {}).type;
+  const fresh = launcher === 'auto' && !!known && SE.update.VERSION_RE.test(known) && nav !== 'reload' && nav !== 'back_forward' && knownAt > 0 && Math.abs(Date.now() - knownAt) < 10 * 60 * 1000;
+  const t0 = Date.now();
+  let status = null;                    // what ../status.js said last (null: none read)
+  // Started by its launcher now (not a reload, nor a window Edge restored with the address of an earlier start)
+  const byLauncher = watching && nav !== 'reload' && nav !== 'back_forward' && (fresh || !started.has('at'));
+  let sawWatcher = false;               // a watcher has said it is there since the editor started
+  const GRACE = 3 * 60e3;               // the first minutes after the launcher started the editor (see 'starting')
+  // The launcher's watcher writes status.js at each of its checks (hourly): when it checks next ('next') and when
+  // GitHub last answered it ('checked'). It is there while it says it watches and its next check is not long overdue.
+  const there = (s, now) => {
+    if (!s || s.watching !== true) return false;
+    const next = +s.next || 0, every = Math.min(3600e3, Math.max(60e3, next - (+s.checked || 0)));
+    return now <= next + Math.max(every, 10 * 60e3);
+  };
+  // The watcher's checks as the editor has seen them: its next check and its last answer at the last read (seen), and
+  // whether it has since asked (its next check moved on) without an answer (missed).
+  let seen = null, missed = false;
+  // What the launcher's watcher does while the editor is open, from status.js:
+  //  'live': it is there and GitHub answered it lately (within about two of its intervals), or it may not have asked
+  //    yet: its next check is not overdue and the editor has not seen it ask without an answer (a fresh install, or
+  //    its launcher could not ask at the start: its first check is still to come): it installs a new release, within
+  //    the hour;
+  //  'failing': it is there, GitHub has not answered it lately, and its last ask got no answer (status.js 'tried' is
+  //    later than 'checked'), the editor saw it ask and get no answer, or its check is overdue (a proxy lets Edge
+  //    through but not it, GitHub refuses): it installs nothing until it gets through;
+  //  'starting': none yet, in the first minutes after the launcher started the editor: status.js is still the last
+  //    session's (watching: false), the new watcher writes its own in a few seconds;
+  //  '': none (it has ended, or the window was opened without its launcher).
+  function watcher() {
+    if (!watching) return '';
+    const s = status, now = Date.now();
+    if (there(s, now)) {
+      const checked = +s.checked || 0, next = +s.next || 0, every = Math.min(3600e3, Math.max(60e3, next - checked));
+      if (checked > 0 && now - checked <= 2 * every + 5 * 60e3) return 'live';
+      // its last ask got no answer (tried, from launchers that say so: its launcher's own at the start too), or the
+      // editor saw one go unanswered, or its check is overdue (a check takes a moment: a few minutes after it was due)
+      return missed || (+s.tried || 0) > checked || now > next + 5 * 60e3 ? 'failing' : 'live';
+    }
+    return byLauncher && !sawWatcher && now - t0 < GRACE ? 'starting' : '';
+  }
+  // A read of status.js: the watcher's checks since the last one (a new next check: it asked; answered if its last
+  // answer is newer too)
+  function sawChecks(st) {
+    if (!there(st, Date.now())) { seen = null; missed = false; return; }
+    const next = +st.next || 0, checked = +st.checked || 0;
+    if (seen && next > seen.next) missed = checked <= seen.checked;
+    else if (seen && checked > seen.checked) missed = false;
+    seen = { next, checked };
+  }
+  // It installs a new release while the editor is open (or is about to be there): nothing to tell of one meanwhile
+  const watched = () => { const w = watcher(); return w === 'live' || w === 'starting'; };
+  const rel = { out: null, installed: '', installing: '', failed: '' };
+  const told = new Set();
+  let appChecking = false;
+  async function checkApp(manual) {
+    const v = window.SE_VERSION;
+    if (!v || appChecking) return;
+    appChecking = true;
+    try {
+      const { newer, info } = await SE.update.checkApp(v);
+      found(newer ? info : null, manual);
+      if (!newer && manual) UI.toast(`Schematic Editor ${v} is the latest release.`);
+    } catch (e) {
+      if (manual) UI.toast('Could not check for a newer editor: ' + e.message, 6000);
+      else console.warn('editor release check:', e.message);
+    } finally { appChecking = false; }
+  }
+  A.checkApp = checkApp;
+  // The version in the header: and what is coming
+  function label() {
+    const b = $('ver'), v = window.SE_VERSION;
+    const news = rel.installed ? `${rel.installed} installed: restart` : rel.installing ? `installing ${rel.installing}…` : rel.out ? `${rel.out.version} is out` : '';
+    b.textContent = 'v' + v + (news ? ' · ' + news : '');
+    b.classList.toggle('new', !!news);
+    // the header shows it as a small pill, cut off when long: its title has all of it
+    b.title = news ? `Schematic Editor ${v} · ${news}: about and updates` : `Schematic Editor ${v}: about and updates`;
+  }
+  const releasePage = version => `${SE.update.RELEASES(SE.update.appRepo())}/tag/v${version}`;
+  const openPage = url => () => { window.open(url, '_blank', 'noopener'); return false; };
+  // What was found: a newer release (info) or none. failed: the launcher found it and could not install it.
+  let statusRead = !watching, waiting = null;
+  function found(info, manual, failed) {
+    rel.out = info;
+    label();
+    if (!info || rel.installed) return;
+    // what to say depends on whether the launcher's watcher is there: its status.js is read first
+    if (!statusRead && !manual) { waiting = [info, manual, failed]; return; }
+    const key = (failed ? 'failed ' : 'out ') + info.version, w = watcher();
+    // its launcher installs it while the editor is open (or its watcher is about to start: told of later, if it does
+    // not), and the editor then asks to restart: nothing to do now
+    if (launcher === 'auto' && (w === 'live' || w === 'starting') && !failed && !manual) return;
+    if (told.has(key) && !manual) return;
+    told.add(key);
+    const what = `<b>Schematic Editor ${esc(info.version)} is out</b> (this is ${esc(window.SE_VERSION)}).`;
+    const download = [['Download', openPage(info.url)], ['Later', null]];
+    if (launcher === 'auto' && !failed && w === 'failing') banner(`${what} Its launcher has not reached GitHub lately (launch.log says why): it tries again within the hour and at the next start. Or download it from the release page.`, download, 'app');
+    // (a watcher there: being installed only while status.js says so; else at its next check, up to an hour away, or
+    // by the launcher of the next start)
+    else if (launcher === 'auto' && !failed) banner(`${what} ${w === 'live' ? (rel.installing.replace(/^v/, '') === info.version ? 'It is being installed: the editor asks you to restart when it is ready.'
+      : 'It installs itself within the hour while the editor is open (it then asks you to restart), or the next time you start the editor.')
+      : w === 'starting' ? 'It installs itself within the hour, or the next time you start the editor.' : 'It installs itself the next time you start the editor.'}`, [['What’s new', openPage(info.url)], ['OK', null]], 'app');
+    else banner(`${what} ${failed ? `It could not be installed (launch.log says why); it is tried again ${w === 'live' || w === 'failing' ? 'within the hour' : w === 'starting' ? 'within the hour or at the next start' : 'at the next start'}.`
+      : launcher === 'off' ? 'Updates are off for this install: download it from the release page.' : 'Download it from the release page.'}`, download, 'app');
+  }
+  // A release found and not told of while a watcher was to install it (or was about to be there): told of once none
+  // is, or it fails (at each read of status.js, also one that cannot be read, and as the first minutes end)
+  function retell() { if (rel.out && statusRead && !watched() && !told.has('failed ' + rel.out.version)) found(rel.out, false); }
+  // The automatic backup of the drawing, written now: its time ('at') when it holds the drawing as it is, else 0 (a
+  // drawing too large for the browser's storage leaves the backup from before).
+  function backupNow() {
+    const t = Date.now();
+    if (E.saveNow() === false) return 0;
+    try {
+      const a = JSON.parse(localStorage.getItem('se:autosave') || 'null');
+      return a && a.doc && +a.at >= t ? +a.at : 0;
+    } catch (e) { return 0; }
+  }
+  let restarting = false;
+  // Restart into the release the launcher installed. The drawing comes back from the automatic backup, and the file
+  // it is saved to with it, when the backup holds it as it is (its time is kept to tell). One too large for the
+  // backup is saved to its file first (else the restart would lose its changes), and opened from it again.
+  // Returns false when it does not restart.
+  async function restart() {
+    if (restarting) return true;
+    let at = backupNow();
+    if (!at && E.dirty && E.doc.items.length) {
+      const v = await UI.dialog(`<h2>Save the drawing first</h2><p>Save the drawing first: it is too large for the automatic backup (big pictures?), and ${esc(E.fileName || 'it')} has changes that are not saved to a file. A restart now would lose them.</p>
+        <div class="foot"><button value="">Cancel</button><button value="save" class="primary">Save, then restart</button></div>`);
+      if (v !== 'save' || !(await save(false))) return false;
+      at = backupNow();
+    }
+    try {
+      if (E.fileHandle || (!at && E.fileName)) await SE.store.set('reopen', { handle: E.fileHandle || null, name: E.fileName, at, when: Date.now() });
+    } catch (e) { /* saved as a new file then */ }
+    restarting = true;                  // the backup is written: not again as the page goes (its time would change)
+    const q = new URLSearchParams();
+    for (const k of ['launcher', 'repo']) if (started.has(k)) q.set(k, started.get(k));
+    q.set('updated', rel.installed);
+    location.replace(location.href.split(/[?#]/)[0] + '?' + q);
+    return true;
+  }
+  A.restart = restart;
+  // What a restart does with the drawing, as the bar that offers it says: the automatic backup keeps it as it is; one
+  // too large for it is saved first (when it has changes) and opened again from its file. From this window's last
+  // backup (backedUp): working it out never writes the backup.
+  function restartKeeps() {
+    if (backedUp || !E.doc.items.length) return 'Restart the editor to use it: your drawing stays as it is.';
+    return `Restart the editor to use it. ${esc(E.fileName || 'The drawing')} is too large for the automatic backup: ${E.dirty
+      ? 'you are asked to save it first, and it is opened again from its file' : E.fileHandle ? 'it is opened again from its file' : 'open it again from its file'} after the restart.`;
+  }
+  // The bar that offers to restart into release v: shown (show), else what it says brought up to date while it is
+  // there (the drawing may have grown too large for the backup since), and nothing else changed.
+  let restartMsg = '';
+  function restartBar(v, show) {
+    const bar = $('banner').querySelector('.bar[data-key="app"]');
+    if (!show && !bar) return;
+    const msg = `<b>Schematic Editor ${esc(v)} is installed.</b> ${restartKeeps()}`;
+    if (show) banner(msg, [['Restart now', () => { restart(); return false; }], ['What’s new', openPage(releasePage(v))], ['Later', null]], 'app');
+    else if (msg !== restartMsg) bar.querySelector('.msg').innerHTML = msg;
+    restartMsg = msg;
+  }
+  // Whether this window's automatic backup held its drawing the last time it was written (E.saveNow: after each change
+  // of the drawing, a Save, the restart, the window closing): false when it was too large for it. Only these write it;
+  // never a timer or a read of status.js, which in a window left open would put its drawing over the one another
+  // window (of the same install) backed up. The restart bar, if shown, follows it.
+  let backedUp = true;
+  const saveNow = E.saveNow;
+  E.saveNow = () => {
+    const r = saveNow();
+    backedUp = r !== false;
+    if (rel.installed && told.has('installed ' + rel.installed)) restartBar(rel.installed, false);
+    return r;
+  };
+  // After a restart into a new release (?updated=): the file the drawing is saved to, as before, when the drawing the
+  // backup gave back is the one the restart kept (the same time); else the drawing from its file again (the editor
+  // may still read it). Failing that, what the backup gave back is an older drawing: shown as an unsaved copy (no
+  // file, changed), never as the file (Save would write it over the file), and the user is told to open the file.
+  async function reopenAfterRestart(restoredAt) {
+    let r = null;
+    try { r = await SE.store.get('reopen'); if (r) await SE.store.del('reopen'); } catch (e) { return; }
+    if (!r || !(Date.now() - (r.when || r.at) < 10 * 60 * 1000)) return;
+    if (r.at && r.at === restoredAt) { if (r.handle && r.name === E.fileName) E.fileHandle = r.handle; return; }
+    try {
+      const file = await r.handle.getFile();
+      await openText(await file.text(), file.name, r.handle);
+      UI.toast(`Opened ${file.name} again (too large for the automatic backup).`, 6000);
+      return;
+    } catch (e) { /* not read: below */ }
+    E.fileName = ''; E.fileHandle = null; E.dirty = E.doc.items.length > 0;
+    E.emit('file'); E.emit('dirty');
+    E.saveNow();                        // the backup too: no longer under the file's name
+    banner(`<b>Open ${esc(r.name || 'the drawing')} again.</b> The restart did not open it again: it is too large for the automatic backup (it is saved in its file). What is shown is an older backup, as an unsaved copy.`,
+      [['Open…', () => { open(); }], ['OK', null]], 'reopen');
+  }
+  // What the launcher says (../status.js): a release installed while the editor is open, being installed, or failed;
+  // and whether it still watches (a release found but not told of while it did is told of once it no longer does).
+  function fromLauncher(st) {
+    const v = window.SE_VERSION, ok = x => typeof x === 'string' && SE.update.VERSION_RE.test(x) && SE.update.newerVersion(x, v);
+    if (!st || typeof st !== 'object') return;
+    status = st;
+    if (there(st, Date.now())) sawWatcher = true;
+    sawChecks(st);
+    rel.installed = ok(st.version) ? st.version : '';
+    rel.installing = ok(st.installing) && !rel.installed ? st.installing : '';
+    label();
+    if (rel.installed) {
+      const key = 'installed ' + rel.installed;
+      // told of already: its bar stays until it is answered (Later) or the editor restarts (Restart now keeps it: a
+      // drawing too large for the backup may want saving first); what it says of the drawing follows the drawing's
+      // backups (E.saveNow above), not these reads
+      if (told.has(key)) return;
+      told.add(key);
+      unbanner('app');                  // the bar of the release found before, now installed
+      restartBar(rel.installed, true);
+    } else if (ok(st.failed) && st.failed !== rel.failed) {
+      rel.failed = st.failed;
+      found({ version: st.failed, url: releasePage(st.failed), date: '', repo: SE.update.appRepo() }, false, true);
+    } else retell();
+  }
+  let reads = 0, unread = 0;
+  function readLauncher() {
+    const s = document.createElement('script');
+    const done = ok => {
+      s.remove();
+      const st = window.SE_LAUNCHER;
+      delete window.SE_LAUNCHER;
+      // none: no watcher says it is there (one seen before is gone at the second read in a row that fails: a read
+      // may fail as its launcher writes it)
+      if (!ok || !st) { status = null; if (++unread > 1 || !sawWatcher) retell(); }
+      else { unread = 0; fromLauncher(st); }
+      if (!statusRead) { statusRead = true; const w = waiting; waiting = null; if (w) found(...w); }
+    };
+    s.onload = () => done(true); s.onerror = () => done(false);
+    s.src = `../status.js?${Date.now()}-${++reads}`;        // never the copy in the browser's cache
+    document.head.appendChild(s);
+  }
+  A.readLauncher = readLauncher;
+  // At start: what the launcher found a moment ago (fresh), else GitHub is asked; then twice a day. The launcher's
+  // status.js: at once, then every minute.
+  function releasesAtStart() {
+    const v = window.SE_VERSION;
+    if (!v || started.has('offline')) { statusRead = true; return; }
+    if (watching) {
+      readLauncher(); setInterval(readLauncher, 60 * 1000);
+      if (byLauncher) setTimeout(retell, GRACE - (Date.now() - t0) + 1000);   // the first minutes over: no watcher came?
+    }
+    if (UI.settings.appUpdates !== 'off') {
+      if (fresh) {
+        const repo = SE.update.appRepo(), version = known.replace(/^v/, '');
+        const info = { version, url: releasePage(version), date: '', repo };
+        SE.store.set('lastAppCheck', { at: knownAt, info }).catch(() => {});
+        if (SE.update.newerVersion(version, v)) found(info, false, true);
+      } else setTimeout(() => checkApp(false), 2000);
+    }
+    setInterval(() => { if (UI.settings.appUpdates !== 'off') checkApp(false); }, 12 * 3600 * 1000);
+  }
+
+  // A commit's day, as people write it (17 Nov 2026)
+  const day = d => { const t = new Date(String(d || '').slice(0, 10) + 'T12:00:00Z'); return isNaN(t) ? String(d || '').slice(0, 10) : t.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
   async function libraryDialog() {
     const m = E.lib.meta;
     let last = null;
@@ -94,12 +382,11 @@
     const html = `<h2>Symbol library</h2>
       <p>Symbols from <b>${esc(SE.update.REPO)}</b> (CC0 1.0, Paderborn University LEA), file ${esc(SE.update.FILE)}.</p>
       <table>
-        <tr><td>In use</td><td><a href="${SE.update.COMMIT(m.sha)}" target="_blank" rel="noopener">${esc(String(m.sha).slice(0, 7))}</a> · ${esc(String(m.date).slice(0, 10))} · ${m.source === 'pulled' ? 'pulled from GitHub' : 'bundled with the editor'}</td></tr>
-        <tr><td>Change</td><td>${esc(m.message || '')}</td></tr>
-        <tr><td>Symbols</td><td>${E.lib.symbols.length} (read in ${E.lib.ms} ms)</td></tr>
-        <tr><td>Last check</td><td>${last ? new Date(last.at).toLocaleString() : 'never'}</td></tr>
+        <tr><td>Version</td><td><a href="${esc(SE.update.COMMIT(m.sha))}" target="_blank" rel="noopener">${esc(String(m.sha).slice(0, 7))}</a> (${esc(day(m.date))}), ${m.source === 'pulled' ? 'downloaded from GitHub' : 'bundled with the editor'} · ${E.lib.symbols.length} symbols</td></tr>
+        <tr><td>Its change</td><td>${esc(String(m.message || '').split('\n')[0])}</td></tr>
+        <tr><td>Last check</td><td>${last ? esc(new Date(last.at).toLocaleString()) : 'never'}</td></tr>
       </table>
-      <p class="hint">Updates: ${esc({ pull: 'checked at every start, pulled, and you are told what changed', ask: 'checked at every start; you are asked first', off: 'not checked' }[UI.settings.autoUpdate])} (Settings). Drawings keep copies of their symbols.</p>
+      <p class="hint">Updates: ${esc({ pull: 'checked at every start, downloaded, and you are told what changed', ask: 'checked at every start; you are asked before one is downloaded', off: 'not checked' }[UI.settings.autoUpdate])} (Settings). Drawings keep copies of their symbols.</p>
       <div class="foot">${m.source === 'pulled' ? '<button type="submit" value="bundled">Use the bundled sheet</button>' : ''}<button type="submit" value="check">Check now</button><button type="submit" value="" class="primary">Close</button></div>`;
     const v = await UI.dialog(html);
     if (v === 'check') checkUpdates('pull');
@@ -132,7 +419,7 @@
   async function confirmDiscard() {
     if (!E.dirty || !E.doc.items.length) return true;
     const v = await UI.dialog(`<h2>Unsaved changes</h2><p>${esc(E.fileName || 'This drawing')} has changes that are not saved to a file.</p>
-      <div class="foot"><button value="">Cancel</button><button value="discard">Discard them</button><button value="save" class="primary">Save first</button></div>`);
+      <div class="foot"><button value="">Cancel</button><button value="discard">Don’t save</button><button value="save" class="primary">Save first</button></div>`);
     if (v === 'save') return save(false);
     return v === 'discard';
   }
@@ -191,13 +478,31 @@
   }
 
   // ------------------------------------------------------------ about
-  function about() {
-    const v = window.SE_VERSION || 'dev';
-    UI.dialog(`<h2>Schematic Editor ${esc(v)}</h2>
+  async function about() {
+    const v = window.SE_VERSION || 'dev', repo = SE.update.appRepo();
+    let last = null;
+    try { last = await SE.store.get('lastAppCheck'); } catch (e) { /* none */ }
+    const when = last ? esc(new Date(last.at).toLocaleString()) : '';
+    const status = rel.installed ? `<b>${esc(rel.installed)} is installed</b>: restart the editor to use it (<a href="${esc(releasePage(rel.installed))}" target="_blank" rel="noopener">what’s new</a>).`
+      : rel.installing ? `<b>${esc(rel.installing)} is being installed.</b>`
+      : !last || !last.info ? 'Not checked yet.'
+      : SE.update.newerVersion(last.info.version, v) ? `<b>${esc(last.info.version)} is out</b>: <a href="${esc(last.info.url)}" target="_blank" rel="noopener">what’s new</a> (checked ${when}).`
+      : `This is the latest release (checked ${when}).`;
+    const w = watcher();
+    const how = launcher === 'auto' ? (w === 'live' || w === 'starting' ? 'This installed editor installs a new release itself: when it starts, and within the hour while it is open (it then asks you to restart).'
+      : w === 'failing' ? 'This installed editor installs a new release itself when it starts, and within the hour while it is open; but its launcher has not reached GitHub lately (launch.log says why).'
+      : 'This installed editor installs a newer release itself when it starts.')
+      : launcher === 'off' ? 'Updates are off for this install (config.json): new releases are on the release page.'
+      : 'This copy is not installed: new releases are on the release page.';
+    const checks = UI.settings.appUpdates === 'off' ? 'New releases are not checked at start (Settings).' : 'New releases are checked at start and twice a day.';
+    const r = await UI.dialog(`<h2>Schematic Editor ${esc(v)}</h2>
       <p>Draw power electronics schematics with the symbols of <a href="https://github.com/${SE.update.REPO}" target="_blank" rel="noopener">${esc(SE.update.REPO)}</a> (CC0 1.0).</p>
       <p>Your drawings stay on this PC; the editor only asks GitHub whether there is a newer symbol sheet or a newer editor.</p>
-      <p class="hint">Editor: <a href="https://github.com/amca-ee/Schematic_Editor/releases" target="_blank" rel="noopener">github.com/amca-ee/Schematic_Editor</a>. The installed app updates itself when it starts.</p>
-      <div class="foot"><button value="" class="primary">Close</button></div>`);
+      <p>${status}</p>
+      <p class="hint">Releases: <a href="${esc(SE.update.RELEASES(repo))}" target="_blank" rel="noopener">github.com/${esc(repo)}/releases</a>. ${how} ${checks}</p>
+      <div class="foot">${rel.installed ? '<button type="submit" value="restart">Restart now</button>' : ''}<button type="submit" value="check">Check now</button><button type="submit" value="" class="primary">Close</button></div>`);
+    if (r === 'check') checkApp(true);
+    if (r === 'restart') restart();
   }
 
   // ------------------------------------------------------------ commands
@@ -237,18 +542,22 @@
     E.on('dropFile', dropped);
     E.on('storageFull', () => UI.toast('This drawing is too large for the automatic backup (big pictures?). Save it to a file.', 7000));
     // the last drawing (autosaved), or a new one
-    let restored = false;
+    let restored = false, restoredAt = 0;
     try {
       const a = JSON.parse(localStorage.getItem('se:autosave') || 'null');
-      if (a && a.doc) { E.load(a.doc, a.name || ''); E.dirty = a.dirty !== false && a.doc.items && a.doc.items.length > 0; restored = true; }
+      if (a && a.doc) { E.load(a.doc, a.name || ''); E.dirty = a.dirty !== false && a.doc.items && a.doc.items.length > 0; restored = true; restoredAt = +a.at || 0; }
     } catch (e) { console.warn('autosave not restored:', e.message); }
     if (!restored) E.load(newDoc(), '');
     UI.renderProps();
     title();
     const q = new URLSearchParams(location.search);
-    if (q.get('updated')) UI.toast(`Updated to ${q.get('updated')}.`, 4000);
+    if (q.get('updated')) {
+      UI.toast(`Updated to ${q.get('updated')}.`, 4000);
+      await reopenAfterRestart(restoredAt);       // restarted into a new release: the file the drawing is saved to
+    }
     if (UI.settings.autoUpdate !== 'off' && !q.has('offline')) setTimeout(() => checkUpdates(false), 1500);
-    window.addEventListener('beforeunload', () => E.saveNow());
+    releasesAtStart();
+    window.addEventListener('beforeunload', () => { if (!restarting) E.saveNow(); });
     A.ready = true;
   };
 

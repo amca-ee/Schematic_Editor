@@ -124,7 +124,7 @@ test('the Text tool opens an edit box where you click: what you type becomes the
     assert.deepEqual(await page.evaluate(() => [...SE.ed.sel]), [made[0].id], 'selected');
     assert.equal(await page.evaluate(() => SE.ed.tool), 'select');
     assert.equal(await steps(page), n + 1, 'one undo step');
-    // typing nothing: nothing (Escape first: with one item selected, T edits that item's text)
+    // typing nothing: nothing
     await page.keyboard.press('Escape');
     await page.keyboard.press('t');
     assert.equal(await page.evaluate(() => SE.ed.tool), 'text');
@@ -256,8 +256,8 @@ test('with an edit box open, a click in the properties does what it is for, and 
     assert.equal(b1.m || false, false, 'V mirrored nothing');
     // an arrow's label, then its colour: one click
     await page.evaluate(() => SE.ed.select(['A1']));
-    await page.keyboard.press('t');
-    assert.ok(await editBox(page), 'T opens the box for the selected arrow');
+    await page.keyboard.press('F2');
+    assert.ok(await editBox(page), 'F2 opens the box for the selected arrow');
     await page.keyboard.type('U_{in}');
     await page.click('#props [data-v="@voltage"]');
     const a1 = await item(page, 'A1');
@@ -357,6 +357,134 @@ test('the window losing the focus leaves the edit box open, to type on when it c
     await page.keyboard.type('s');
     assert.equal((await editBox(page)).value, 'µs', 'and typed on');
     assert.equal((await item(page, 'T1')).text, 'µs');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+// ------------------------------------------------------------ labels by double-click: a wire's, a part's name and value
+test('double-clicking a wire places a label beside it: above a horizontal wire, right of a vertical one; nothing typed, nothing added', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await put(page, [
+      { t: 'wire', id: 'W1', pts: [[0, 10], [20, 10], [20, 24]] },
+    ]);
+    // room beside the wire for the edit box: fitted, a drawing this small fills the view at 550 %
+    await page.evaluate(() => SE.ed.zoomTo(200));
+    const texts = () => page.evaluate(() => SE.ed.doc.items.filter(i => i.t === 'text').map(i => JSON.parse(JSON.stringify(i))));
+    // the horizontal segment, at x = 8
+    let [x, y] = await screen(page, 8, 10);
+    const n = await steps(page);
+    await page.mouse.dblclick(x, y);
+    let box = await editBox(page);
+    assert.ok(box && box.focused, 'an edit box opens, with the keys');
+    assert.equal(box.value, '');
+    assert.ok(box.rect[3] <= y + 2, 'above the wire');
+    await page.keyboard.type('U_{DC}');
+    await page.keyboard.press('Enter');
+    let t = await texts();
+    assert.equal(t.length, 1);
+    assert.equal(t[0].text, 'U_{DC}');
+    assert.equal(t[0].anchor, 'middle', 'centred on where it was clicked');
+    assert.equal(t[0].italic, true, 'a quantity: italic');
+    assert.ok(Math.abs(t[0].x - 8) <= 0.25 && t[0].y < 10, `where it was clicked, above: ${t[0].x}, ${t[0].y}`);
+    assert.equal(await steps(page), n + 1, 'one undo step');
+    assert.ok(await page.evaluate(id => SE.ed.sel.has(id), t[0].id), 'the label is selected');
+    assert.ok((await page.evaluate(() => SE.ed.doc.items.find(i => i.id === 'W1').pts.length)) === 3, 'the wire is as it was');
+    // the vertical segment, in its middle (y = 17): where the selected wire's segment handle is
+    [x, y] = await screen(page, 20, 17);
+    await page.mouse.dblclick(x, y);
+    box = await editBox(page);
+    assert.ok(box && box.rect[0] >= x, 'right of the wire');
+    await page.keyboard.type('i_L');
+    await page.keyboard.press('Enter');
+    t = await texts();
+    assert.equal(t.length, 2);
+    const v = t.find(i => i.text === 'i_L');
+    assert.ok(v && v.x > 20 && Math.abs(v.y - 17) < 1.5 && !v.anchor, JSON.stringify(v));
+    // nothing typed: nothing added, no step
+    const k = await steps(page);
+    [x, y] = await screen(page, 14, 10);
+    await page.mouse.dblclick(x, y);
+    assert.ok(await editBox(page));
+    await page.keyboard.press('Enter');
+    assert.equal((await texts()).length, 2);
+    assert.equal(await steps(page), k);
+    // Escape after typing: nothing either
+    await page.mouse.dblclick(x, y);
+    await page.keyboard.type('x');
+    await page.keyboard.press('Escape');
+    assert.equal((await texts()).length, 2);
+    assert.equal(await steps(page), k);
+    // undo takes a label away again
+    await page.keyboard.press('Control+z');
+    assert.equal((await texts()).length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('double-clicking an arrow anywhere edits its label, also one it does not have yet', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await put(page, [{ t: 'arrow', id: 'A1', a: [4, 4], b: [20, 4], label: '' }]);
+    const [x, y] = await screen(page, 9, 4);
+    await page.mouse.dblclick(x, y);
+    const box = await editBox(page);
+    assert.ok(box && box.focused);
+    assert.equal(box.value, '');
+    await page.keyboard.type('u_{CE}');
+    await page.keyboard.press('Enter');
+    assert.equal((await item(page, 'A1')).label, 'u_{CE}');
+    assert.equal(await page.evaluate(() => SE.ed.doc.items.filter(i => i.t === 'text').length), 0, 'its own label, not a new text');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('double-clicking a part\'s name or value edits that line where it is drawn; a hidden one shows once typed', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await circuit(page);
+    await page.evaluate(() => { const R = SE.model.byId(SE.ed.doc, 'R2'); R.value = '10 k\\Omega'; SE.ed.changed('test'); SE.ed.select([]); });
+    const line = k => `#drawing text[data-id="R2"][data-part="label"] tspan[data-line="${k}"]`;
+    // the value
+    let at = await mid(page, line('value'));
+    await page.mouse.dblclick(at[0], at[1]);
+    let box = await editBox(page);
+    assert.ok(box && box.focused);
+    assert.equal(box.value, '10 k\\Omega');
+    assert.ok(at[1] >= box.rect[1] - 2 && at[1] <= box.rect[3] + 2, 'over the value line');
+    const vis = await page.evaluate(([a, b]) => [a, b].map(s => getComputedStyle(document.querySelector(s)).visibility), [line('name'), line('value')]);
+    assert.deepEqual(vis, ['visible', 'hidden'], 'only the line edited is hidden');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('4.7 k\\Omega');
+    await page.keyboard.press('Enter');
+    let r2 = await item(page, 'R2');
+    assert.deepEqual([r2.name, r2.value], ['R_2', '4.7 k\\Omega']);
+    // the name
+    at = await mid(page, line('name'));
+    await page.mouse.dblclick(at[0], at[1]);
+    box = await editBox(page);
+    assert.equal(box && box.value, 'R_2');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('R_{G}');
+    await page.keyboard.press('Enter');
+    r2 = await item(page, 'R2');
+    assert.deepEqual([r2.name, r2.value], ['R_{G}', '4.7 k\\Omega']);
+    // the name hidden: a double-click on the part edits the value it shows
+    await page.evaluate(() => { const R = SE.model.byId(SE.ed.doc, 'R2'); R.showName = false; SE.ed.changed('test'); SE.ed.select([]); });
+    at = await centre(page, 'R2');
+    await page.mouse.dblclick(at[0], at[1]);
+    assert.equal((await editBox(page)).value, '4.7 k\\Omega');
+    await page.keyboard.press('Escape');
+    // the value hidden and no name shown: the part's name, shown once something is typed
+    await page.evaluate(() => { const R = SE.model.byId(SE.ed.doc, 'R2'); R.showValue = false; SE.ed.changed('test'); SE.ed.select([]); });
+    await page.mouse.dblclick(at[0], at[1]);
+    box = await editBox(page);
+    assert.equal(box.value, 'R_{G}');
+    await page.keyboard.press('End');
+    await page.keyboard.type('1');
+    await page.keyboard.press('Enter');
+    r2 = await item(page, 'R2');
+    assert.deepEqual([r2.name, r2.showName], ['R_{G}1', true]);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

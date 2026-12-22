@@ -26,9 +26,14 @@ You need no administrator rights, Python or Node: only Microsoft Edge, which Win
 The release also has `SchematicEditor-X.Y.Z.zip`, the same editor without the exe: unzip it and double-click
 `Install.cmd`. Both take the installer's options, for example `SchematicEditor-Setup-X.Y.Z.exe -NoDesktopShortcut`.
 
-It installs into `%LOCALAPPDATA%\Amca\SchematicEditor`. Each time it starts, it checks this repository's latest
-release. When there is a newer one, it downloads it, checks it against the release's `SHA256SUMS.txt`, installs it,
-and keeps the previous version in `app.prev`. To uninstall, use **Settings > Apps > Schematic Editor**.
+It installs into `%LOCALAPPDATA%\Amca\SchematicEditor` and keeps itself up to date with this repository's releases.
+Each time it starts, it checks for the latest release. When there is a newer one, it downloads it, checks it against
+the release's `SHA256SUMS.txt`, installs it, and keeps the previous version in `app.prev`. On a slow connection the editor opens after a few seconds
+with the version it has and finishes the update in the background. While the editor is open, it checks again every
+hour and installs a new release as soon as it is out. A bar then offers **Restart now**: the editor reopens on the new
+release, with your drawing as it was (a drawing too large for the automatic backup is saved to its file first). Click the version next to the title (**About**) to
+see the latest release or check now. To turn updates off, set `"autoUpdate": false` in the install folder's
+`config.json`. To uninstall, use **Settings > Apps > Schematic Editor**.
 
 ## A first drawing
 
@@ -44,22 +49,27 @@ and keeps the previous version in `app.prev`. To uninstall, use **Settings > App
    |---|---|
    | ![The buck converter example](docs/pictures/step2-buck.png) | ![The same circuit with the inductor and the right-hand source moved; the wires follow](docs/pictures/step3-moved.png) |
 
-3. Name the parts (double-click one and type), add arrows and texts, and set the page, colours and line widths in
-   the **Drawing** panel.
-4. **Export** (`Ctrl+E`) writes an SVG in true millimetres or a PNG at the resolution you choose, on the page's
-   colour, white or a transparent background.
+3. Name the parts (double-click a name or a value, or select the part and press `F2`, and type), add arrows and
+   texts, and set the page, colours and line widths in the **Drawing** panel.
+4. **Export** (`Ctrl+E`) writes the drawing, cropped, or the whole page: an SVG in true millimetres or a PNG at the
+   resolution you choose, on the page's colour, white or a transparent background.
 
    ![The Export dialog, PNG at 300 dpi](docs/pictures/step4-export.png)
 
 ## Drawing
 
-- **Parts**: click a symbol in the palette, then click the canvas; or drag it there. Search finds symbols by name.
+- **Parts**: click a symbol in the palette, then click the canvas; or drag it there. Search (`Ctrl+F` or `/`) finds
+  symbols by name and by the words engineers type (gnd, op amp, nmos, dc source); `Enter` picks the first, and `Enter`
+  again places it in the middle of the view. Parts get the next free name as
+  they come (R_1, L_1, T_1, U_1 for a source), and their label goes on a side of the part no wire leaves from.
   Every part comes at the sheet's standard size. To make one larger or smaller, drag a corner of the selected part
   (quarter steps; hold Shift for 1 % steps) or type its **Size (%)**. **Standard size** puts it back. Lines keep their width.
-- **Wires**: drag from any pin, or press `W` and click. Wires snap to pins and to other wires, and junction dots
-  appear by themselves. When you move, turn, mirror or size a part, its wires follow: they keep every connection
-  and go around the parts in the way, without touching another net (only a pin you put onto one joins it). A wire
-  passing through a moved pin stays put, and a short new wire joins it to the pin.
+- **Wires**: point at a part to see its pins, then drag from one (the cursor is a crosshair over it); or press `W` and
+  click. Wires snap to pins and to other wires, and junction dots appear by themselves. A wire end on nothing gets a
+  red ring, and the status bar counts the open ends: click the count to see them. A part's own free pins (a gate left
+  open) show when you point at it. When you move, turn, mirror or size a part, its wires follow: they keep every
+  connection and go around the parts in the way, without touching another net (only a pin you put onto one joins it).
+  A wire passing through a moved pin stays put, and a short new wire joins it to the pin.
 - **Examples**: at the top of the palette are the sheet's own circuits: LLC, phase-shifted full bridge, DAB, buck,
   boost, buck-boost, flyback, B6 rectifiers and inverters, B2 bridges, 3-level NPC and T-type, and the double pulse
   test. Click one to add it beside your drawing, or drag it where you want it, then edit it. The examples are built
@@ -72,39 +82,61 @@ and keeps the previous version in `app.prev`. To uninstall, use **Settings > App
   ladder-logic contacts and coils. Each comes as a Graphic; the labels of axes (*f*(*t*), *t*, *B*, *H*) come as texts
   you can edit, and the contacts and coils take wires at their leads.
 - **Arrows, text and boxes**: an arrow (`A`) is dragged from its tail to its head, then you type its label. Its colour
-  is in its properties, with the scheme's Voltage and Current colours among them. Text (`T`): click and type, with
-  `U_{in}`, `i_L`, `x^2` and `\alpha`. Boxes (`B`) are for drivers and controllers.
-- **Editing text**: double-click a text, a box, an arrow's label or a part's name to edit it where it is. `Enter`
-  keeps it, `Shift+Enter` starts a new line in a text or a box, and `Esc` leaves it as it was.
+  is in its properties, with the scheme's Voltage and Current colours among them. Text (`T`): click and type. Boxes
+  (`B`) are for drivers and controllers.
+- **Editing text**: double-click a text, an arrow or inside a box to edit its text or label where it is, or select it and
+  press `F2` or `Enter`. On a part's label, a double-click edits the line you click, its name or its value. A
+  double-click on a wire (or `F2` with the wire selected) puts a label beside it, above a horizontal wire or right of
+  a vertical one. The fields in the properties say how to type indices and symbols. `Enter` keeps it, `Shift+Enter`
+  starts a new line in a text or a box, and `Esc` leaves it as it was.
+- **Labels in LaTeX**: every text and label is typed as LaTeX math. With italic on, letters are italic, while digits,
+  units after a number (100 µH), capital Greek and `\text{…}` stay upright, as the symbol sheet asks.
+  - Indices: `U_in`, `i_{L,max}`, `x^2`, `e^{-t/\tau}`, nested `x_{a_b}`. `I_{rms}^2` puts both on one letter.
+    Without braces, the whole word (`U_in`) or a signed number (`s^-1`) is the index.
+  - Symbols: `\alpha` … `\Omega` (with `\varphi` and `\varepsilon`), `\pm \times \cdot`, `\leq \neq \approx \propto`,
+    `\to \Rightarrow`, `\sum \int \infty \partial \angle`, and `\degree \ohm \micro`.
+  - Fonts: `\mathrm{rms}` or `\text{max}` upright, `\mathit{i}` italic, `\mathbf{B}` bold, `\mathcal{L}`, `\mathbb{R}`.
+    `\sin`, `\cos` and `\ln` are set upright.
+  - Accents: `\hat{u}`, `\bar{x}`, `\dot{x}`, `\tilde{n}`, `\vec{v}`, `\underline{U}`, `\overline{AB}`. `\not=` gives ≠.
+  - Fractions and roots: `\frac{1}{2\pi f}` gives 1/2π*f*; next to another factor a fraction is put in parentheses,
+    so `\frac{1}{2}LI^2` gives (1/2)*LI*². `\sqrt{LC}` gives √(*LC*), `\sqrt[3]{x}` gives ∛*x*.
+  - Spaces: `\,` `\;` `\quad`, and `\!` steps back. A space after a command only ends it: `\Delta U` gives Δ*U*. To
+    keep one, write `\Omega{} load` or `\Omega\ load`.
+  - `\_ \^ \{ \} \% \$ \# \& \\` type the character. An unknown command shows as typed.
 - **Pages**: a new drawing starts on a US Letter page, landscape. Its page is in the drawing's properties (ISO, US,
   custom, or fitted to the drawing), and Settings sets the one new drawings start on.
 
 | Keys | |
 |---|---|
 | `W` `A` `T` `B` | wire, arrow, text, box |
-| double-click | edit a text, a label or a name where it is |
-| `R` / `Shift+R` | rotate 90° clockwise / anticlockwise (also while placing or dragging) |
+| double-click, `F2`, `Enter` | edit a text, a label, a name or a value where it is; on a wire: a label beside it |
+| `R` or `Ctrl+R` / `Shift+R` | rotate 90° clockwise / anticlockwise (also while placing or dragging) |
 | `H` / `V` | mirror horizontally / vertically |
-| `Esc` | cancel a drag (`Ctrl+Z` too) or the wire being drawn; else clear the selection |
+| `Esc` | end the wire being drawn (it keeps what you clicked), cancel a drag (`Ctrl+Z` too); else clear the selection |
 | `Ctrl+L` / `Ctrl+Shift+L` | lock the selection / unlock everything; right-click a locked item to unlock just it |
-| right click | menu for what is under the pointer; right drag pans |
+| right click, `Shift+F10` | menu for what is under the pointer or for the selection; right drag pans |
 | `Ctrl+C` `X` `V` `D`, `Ctrl+A` | copy, cut, paste, duplicate, select all |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |
-| `#`, `F` | grid on/off, fit |
-| `Ctrl+S` `O` `E` | save, open, export |
+| `F` or `Ctrl+0` / `Shift+F` | zoom to the drawing / the whole page; `+` `−` zoom in and out |
+| `#` | grid on/off |
+| `Ctrl+F` or `/` | search the symbols (also from a field); `Enter` picks a symbol, `Enter` again places it |
+| `Ctrl+S` `O` `E` | save, open, export (also while typing in a field: what you typed is kept) |
+| `F1` | all the keys and tips (also from a field) |
 
 The **Drawing** panel (when nothing is selected) sets:
 
 - the page: US or ISO sizes, custom, or fitted to the drawing;
 - the background and the grid;
 - the colour scheme: the symbol sheet's, Amca brand, MATLAB parula, or your own;
-- the font and text size, also inside symbols;
+- the font and text size, also inside symbols (Amca's Programme and AMCA Reckless when they are installed);
 - the line widths of wires and symbols.
 
-A selected item can override its colour and line width. The **Amca logos** group places the brand marks in any of
+A selected item can override its colour (the scheme's colours that suit it, **More colours** for the rest, or
+any colour) and line width. The **Amca logos** group places the brand marks in any of
 the brand colours.
 
-**Export** writes SVG (true millimetres, ready for Inkscape or a paper) or PNG (any dpi, written into the file). The
+**Export** writes SVG (true millimetres, ready for Inkscape or a paper) or PNG (any dpi, written into the file), of
+the drawing cropped (the first choice), the selection or the whole page, each with its size. The
 background can be the page's colour, transparent, white or any colour. An exported SVG opens again as an editable drawing.
 
 ## The examples
@@ -151,13 +183,17 @@ The sheet's drawings that are not symbols, as the editor builds them (also made 
 
 ## The symbol library
 
-The editor ships with a copy of the sheet. On start it asks GitHub whether
-`Inkscape_Symbols_All.svg` has changed upstream. If it has, a banner offers to pull the new sheet; the editor then
-builds its palette and the examples from it. The **Symbols** button in the toolbar shows which sheet is in use. Pin
-positions that the editor can't read from the drawings are corrected in `web/js/pinfix.js`.
+The editor ships with a copy of the sheet. On start it asks GitHub whether `Inkscape_Symbols_All.svg` has changed
+upstream. If it has, a banner offers to pull the new sheet; the editor then builds its palette and the examples from
+it. The **Symbols** entry at the end of the status bar shows which sheet is in use. Pin positions that the editor
+can't read from the drawings are corrected in `web/js/pinfix.js`.
 
-Network use: two GET requests to GitHub (the symbol sheet and this repository's latest release). Nothing about your
-drawings is sent. Open the app with `?offline` to skip both.
+Network use: GET requests to GitHub, for the symbol sheet and for this repository's latest release (at start, then
+every hour by the installed editor's launcher and twice a day by the editor), and the release's files when a newer one
+is installed. Nothing about your drawings is sent. Open the app with `?offline` to skip the editor's own requests.
+
+A drawing file from someone else is safe to open: the editor keeps only plain drawing from it (shapes, text, colours
+and pictures held in the file), never scripts, links or anything fetched from elsewhere.
 
 ## Development
 

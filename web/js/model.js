@@ -21,18 +21,153 @@
     };
   }
 
-  // A file from this editor, older versions included, as the current form.
+  // A file from this editor, older versions included, as the current form, cleaned (see below).
   function migrate(d) {
     if (!d || d.format !== FORMAT) throw new Error('not a drawing of this editor');
     if (d.version > VERSION) throw new Error(`saved by a newer version of the editor (format ${d.version})`);
     const base = newDoc();
-    const out = Object.assign(base, d);
-    out.font = Object.assign(base.font, d.font || {});
-    out.page = Object.assign(newDoc().page, { size: 'fit' }, d.page || {});   // with no size named: fitted, as it was drawn
-    out.items = (d.items || []).filter(it => it && it.id && it.t);
+    const out = Object.assign(base, ownCopy(d));
+    out.font = Object.assign(base.font, ownCopy(d.font));
+    out.page = Object.assign(newDoc().page, { size: 'fit' }, ownCopy(d.page));   // with no size named: fitted, as it was drawn
+    out.items = (Array.isArray(d.items) ? d.items : []).filter(it => it && it.id && it.t);
     out.symbols = d.symbols || {};
     out.version = VERSION;
+    return cleanDoc(out);
+  }
+
+  // ------------------------------------------------------------ what a drawing may hold
+  // A drawing from outside (a file, an SVG that keeps its drawing, the automatic backup, the clipboard) is cleaned as
+  // it comes in: its values go into the page's markup as they are, and one made to end an attribute there would run
+  // script. Colours as colours (else the default), ids plain (else new ones: nothing in a drawing refers to an item's
+  // id), anchors start, middle or end, font names as drawn (without quotes or what would end the CSS: the name
+  // stays), numbers as numbers, pictures as data: images (what the editor writes), logo names (one a later version
+  // may add draws as the missing box), markup as plain drawing (symlib.cleanMarkup), symbols of any size (how much of
+  // them is drawn has a budget in render.js). What the editor wrote comes through as it was.
+  const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+  const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
+  // a key '__proto__' (JSON.parse makes it an own one) would set an object's prototype when copied: left out
+  function noProto(o) { if (own(o, '__proto__')) delete o['__proto__']; return o; }
+  function ownCopy(o) {
+    const r = {};
+    if (isObj(o)) for (const k of Object.keys(o)) if (k !== '__proto__') r[k] = o[k];
+    return r;
+  }
+  const ID_OK = /^[A-Za-z0-9_.:-]{1,64}$/;
+  const TYPES = new Set(['part', 'wire', 'arrow', 'box', 'text', 'image', 'shape']);
+  const IMG_SRC = /^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i;
+  const ANCHORS = new Set(['start', 'middle', 'end']);
+  const COLOR_KEYS = ['color', 'labelColor', 'stroke', 'fill'];
+  const NUM_KEYS = ['x', 'y', 'w', 'h', 'r', 's', 'rx', 'sw', 'fs', 'opacity', 'lp', 'side'];
+  const TEXT_KEYS = ['text', 'label', 'name', 'value'];
+  const safeColor = c => SE.schemes.safeColor(c);
+  // A font's name as the page draws it (schemes.fontName: its quotes and whatever else would end the CSS it goes in
+  // left out, so "Segoe UI" typed in quotes, as Windows lists it, or "Consolas"; copied from CSS, keeps the font it
+  // is drawn in now), or null when nothing is left of it (or it is too long to be a font's name).
+  const fontKept = f => typeof f === 'string' && f.length <= 100 && SE.schemes.fontName(f) || null;
+  const num = v => typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? +v : NaN;
+  const point = p => Array.isArray(p) && p.length === 2 && p.every(v => Number.isFinite(num(v))) ? p.map(num) : null;
+  const numbers = (a, n) => Array.isArray(a) && a.length === n && a.every(v => Number.isFinite(num(v))) ? a.map(num) : null;
+  const markup = m => SE.symlib.cleanMarkup(typeof m === 'string' ? m : '');
+  // An item as it may be drawn, or null when it cannot be (no type the editor has, no points).
+  function cleanItem(it, ids) {
+    if (!isObj(it) || !TYPES.has(it.t)) return null;
+    noProto(it);
+    if (typeof it.id !== 'string' || !ID_OK.test(it.id) || (ids && ids.has(it.id))) it.id = SE.uid(it.t[0]);
+    if (ids) ids.add(it.id);
+    for (const k of COLOR_KEYS) if (it[k] && !safeColor(it[k])) delete it[k];
+    for (const k of NUM_KEYS) {
+      if (it[k] == null) continue;
+      const v = num(it[k]);
+      if (Number.isFinite(v)) it[k] = v; else delete it[k];
+    }
+    for (const k of TEXT_KEYS) {
+      if (it[k] == null || typeof it[k] === 'string') continue;
+      if (typeof it[k] === 'number' || typeof it[k] === 'boolean') it[k] = String(it[k]); else delete it[k];
+    }
+    for (const k of ['sym', 'kind']) if (it[k] != null && typeof it[k] !== 'string') delete it[k];
+    if (it.sym != null && it.sym in Object.prototype) delete it.sym;      // (symbols[sym] would be one of its methods)
+    // a logo's name: one this editor does not have is kept (a later version may add it; drawn as the missing box,
+    // as 0.2.0 did), but not one every object has ('constructor': SE.LOGOS[it.logo] would be a function)
+    if (it.logo != null && !(typeof it.logo === 'string' && /^[\w-]{1,40}$/.test(it.logo) && it.logo !== '__proto__' &&
+      !own(Object.prototype, it.logo))) delete it.logo;
+    if (it.anchor != null && !ANCHORS.has(it.anchor)) delete it.anchor;
+    if (it.ff != null) { const ff = fontKept(it.ff); if (ff) it.ff = ff; else delete it.ff; }
+    if (it.src != null && !(typeof it.src === 'string' && IMG_SRC.test(it.src))) delete it.src;
+    if (it.lo != null) { const p = point(it.lo); if (p) it.lo = p; else delete it.lo; }
+    if (it.t === 'wire') {
+      const pts = Array.isArray(it.pts) ? it.pts.map(point) : null;
+      if (!pts || pts.some(p => !p)) return null;
+      it.pts = pts;
+    }
+    if (it.t === 'arrow') {
+      const a = point(it.a), b = point(it.b);
+      if (!a || !b) return null;
+      it.a = a; it.b = b;
+    }
+    if (it.t === 'shape') {
+      it.markup = markup(it.markup);
+      it.box = numbers(it.box, 4) || [0, 0, 0, 0];
+      if (it.pins != null) it.pins = Array.isArray(it.pins) ? it.pins.map(point).filter(Boolean) : [];
+    }
+    return it;
+  }
+  function cleanItems(items) {
+    const ids = new Set();
+    return (Array.isArray(items) ? items : []).map(it => cleanItem(it, ids)).filter(Boolean);
+  }
+  // The drawing's copies of its symbols: their markup as plain drawing, their pins and box as numbers. (How much of
+  // them is drawn has a budget in render.js: a symbol's size alone says nothing, as a sheet may bring a large one.)
+  function cleanSymbols(syms) {
+    const out = {};
+    if (!isObj(syms)) return out;
+    for (const k of Object.keys(syms)) {
+      const s = syms[k];
+      if (k in Object.prototype || !isObj(s)) continue;
+      noProto(s);
+      s.markup = markup(s.markup);
+      s.pins = Array.isArray(s.pins) ? s.pins.map(point).filter(Boolean) : [];
+      s.box = numbers(s.box, 4) || [-1, -1, 1, 1];
+      for (const f of ['name', 'group', 'sha', 'base']) if (s[f] != null && typeof s[f] !== 'string') delete s[f];
+      out[k] = s;
+    }
     return out;
+  }
+  function cleanScheme(cs) {
+    if (!isObj(cs)) return null;
+    noProto(cs);
+    const roles = {};
+    if (isObj(cs.roles)) for (const k of Object.keys(cs.roles)) if (/^[a-z][a-z0-9]*$/i.test(k) && safeColor(cs.roles[k]) && cs.roles[k][0] !== '@') roles[k] = cs.roles[k];
+    cs.roles = roles;
+    if (cs.palette != null) cs.palette = Array.isArray(cs.palette) ? cs.palette.filter(c => safeColor(c) && c[0] !== '@') : [];
+    if (cs.names != null) {
+      const names = {};
+      if (isObj(cs.names)) for (const k of Object.keys(cs.names)) if (safeColor(k) && typeof cs.names[k] === 'string') names[k] = cs.names[k].replace(/[<>"'&]/g, '');
+      cs.names = names;
+    }
+    return cs;
+  }
+  function cleanDoc(doc) {
+    const d0 = newDoc();
+    if (typeof doc.title !== 'string') doc.title = doc.title == null ? '' : String(doc.title);
+    if (!own(SE.schemes.SCHEMES, doc.scheme)) doc.scheme = 'sheet';
+    doc.customScheme = cleanScheme(doc.customScheme);
+    doc.font.family = fontKept(doc.font.family) || d0.font.family;
+    doc.font.size = num(doc.font.size) > 0 ? num(doc.font.size) : d0.font.size;
+    doc.symbolFont = fontKept(doc.symbolFont) || '';
+    doc.lineWidth = num(doc.lineWidth) > 0 ? num(doc.lineWidth) : d0.lineWidth;
+    doc.symbolLineWidth = num(doc.symbolLineWidth) > 0 ? num(doc.symbolLineWidth) : null;
+    const pg = doc.page;
+    if (typeof pg.size !== 'string') pg.size = 'fit';
+    if (pg.orient !== 'portrait') pg.orient = 'landscape';
+    for (const k of ['w', 'h', 'margin']) {
+      if (pg[k] == null || pg[k] === '') continue;                 // none: as the page has it (pageRect)
+      const v = num(pg[k]);
+      pg[k] = Number.isFinite(v) ? v : d0.page[k];
+    }
+    if (!safeColor(doc.background)) doc.background = d0.background;
+    doc.symbols = cleanSymbols(doc.symbols);
+    doc.items = cleanItems(doc.items);
+    return doc;
   }
 
   const byId = (doc, id) => doc.items.find(i => i.id === id);
@@ -187,6 +322,51 @@
     }
     return out;
   }
+  // The checks below run at every redraw, so what lies near a point is found through an index, not by going through
+  // the whole drawing for each point (that took 15 ms at 2000 items); they give what going through all of it gives.
+  // inside(wires)(p): does p lie inside one of the wires' segments (onSegment)? Only an axis-parallel segment can have
+  // it, so they are filed by the unit row (or column) they lie in, as junctions() does.
+  function inside(wires) {
+    const rows = new Map(), cols = new Map();
+    const put = (m, k, v) => { if (m.has(k)) m.get(k).push(v); else m.set(k, [v]); };
+    for (const w of wires) {
+      for (let i = 0; i < w.pts.length - 1; i++) {
+        const a = w.pts[i], b = w.pts[i + 1];
+        if (isH(a, b)) put(rows, Math.floor(a[1]), [a, b]); else if (isV(a, b)) put(cols, Math.floor(a[0]), [a, b]);
+      }
+    }
+    const look = (m, v, p) => {
+      const k0 = Math.floor(v - 1e-9), k1 = Math.floor(v + 1e-9);
+      return (m.get(k0) || []).some(s => onSegment(p, s[0], s[1])) || (k1 !== k0 && (m.get(k1) || []).some(s => onSegment(p, s[0], s[1])));
+    };
+    return p => look(rows, p[1], p) || look(cols, p[0], p);
+  }
+  // A grid of buckets of 4 x 4 grid steps, in a Map (only those with something in them are made): put(x0, y0, x1, y1, v)
+  // files v under every bucket its box touches (one that touches very many, a long slanted wire, or lies a hundred
+  // million steps out, a made-up file's, goes in a list every look goes through; one that is not numbers is near
+  // nothing and is left out); some(p, r, fn): fn is true for something filed within r of point p (and a little more:
+  // what is r away by the arithmetic is found; for a point that far out, or not numbers, anything filed is looked at).
+  function buckets() {
+    const C = 4, N = 2 ** 25, m = new Map(), all = [];
+    const cell = v => Math.floor(v / C);
+    const inRange = (i0, j0, i1, j1) => Math.abs(i0) < N && Math.abs(j0) < N && Math.abs(i1) < N && Math.abs(j1) < N;
+    const key = (i, j) => i * 2 * N + j;          // one bucket each
+    return {
+      put(x0, y0, x1, y1, v) {
+        if (!(Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1))) return;
+        const i0 = cell(x0), j0 = cell(y0), i1 = cell(x1), j1 = cell(y1);
+        if (!inRange(i0, j0, i1, j1) || (i1 - i0 + 1) * (j1 - j0 + 1) > 256) { all.push(v); return; }
+        for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const k = key(i, j), l = m.get(k); if (l) l.push(v); else m.set(k, [v]); }
+      },
+      some(p, r, fn) {
+        if (all.length && all.some(fn)) return true;
+        const i0 = cell(p[0] - r - 0.01), j0 = cell(p[1] - r - 0.01), i1 = cell(p[0] + r + 0.01), j1 = cell(p[1] + r + 0.01);
+        if (!inRange(i0, j0, i1, j1)) { for (const l of m.values()) if (l.some(fn)) return true; return false; }
+        for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const l = m.get(key(i, j)); if (l && l.some(fn)) return true; }
+        return false;
+      },
+    };
+  }
   // Wire ends that touch nothing (shown in the editor, not exported).
   function looseEnds(doc) {
     const pts = new Map();
@@ -194,15 +374,88 @@
     const wires = doc.items.filter(i => i.t === 'wire');
     for (const it of doc.items) if (pinned(it)) pinsOf(doc, it).forEach(add);
     for (const w of wires) { add(w.pts[0]); add(w.pts[w.pts.length - 1]); for (let i = 1; i < w.pts.length - 1; i++) add(w.pts[i]); }
+    const onWire = inside(wires);
     const out = [];
     for (const w of wires) {
       for (const e of [w.pts[0], w.pts[w.pts.length - 1]]) {
         if (pts.get(SE.key(e)) > 1) continue;
-        if (wires.some(o => o.pts.some((p, i) => i < o.pts.length - 1 && onSegment(e, p, o.pts[i + 1])))) continue;
+        if (onWire(e)) continue;
         out.push(e);
       }
     }
     return out;
+  }
+  // Of the loose wire ends, those that stop next to something they were most likely meant to join: a pin within 2 grid
+  // steps, another wire within 1, or inside a part's box. Ends out in the open are left open on purpose (a converter's
+  // outside connections, as the sheet's B6 bridges draw them). So is an end whose near pin is one its own wire reaches
+  // (it starts there, bends there or runs over it) or lies straight back the way the wire came (on its line, behind
+  // the end): the wire goes out from there, as the B2 bridge's terminals do (2 steps on from a pin they start at or run
+  // over, or from the pin a hop jumps). A pin beside that line (one step across, one back) is a near miss: a wire let
+  // go one step past the pin it was aimed at.
+  function missedEnds(doc, loose) {
+    const keys = new Set((loose || looseEnds(doc)).map(SE.key));
+    if (!keys.size) return [];
+    const pins = buckets(), boxes = buckets(), segs = buckets();
+    const wires = doc.items.filter(i => i.t === 'wire' && i.pts && i.pts.length > 1);
+    for (const it of doc.items) {
+      if (!pinned(it)) continue;
+      for (const p of pinsOf(doc, it)) pins.put(p[0], p[1], p[0], p[1], p);
+      const b = bounds(doc, it);
+      if (b) boxes.put(b[0], b[1], b[2], b[3], b);
+    }
+    for (const w of wires) {
+      for (let i = 0; i < w.pts.length - 1; i++) {
+        const a = w.pts[i], c = w.pts[i + 1];
+        segs.put(Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.max(a[0], c[0]), Math.max(a[1], c[1]), [w, a, c]);
+      }
+    }
+    const dSeg = (p, a, b) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
+      const t = l ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l)) : 0;
+      return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+    };
+    // the way the wire goes at its end e (from the last point before it), or null
+    const way = (P, e, last) => {
+      for (let i = 1; i < P.length; i++) {
+        const q = last ? P[P.length - 1 - i] : P[i];
+        if (!SE.same(q, e)) return [e[0] - q[0], e[1] - q[1]];
+      }
+      return null;
+    };
+    const reaches = (w, p) => { const k = SE.key(p); return w.pts.some((q, i) => SE.key(q) === k || (i < w.pts.length - 1 && onSegment(p, q, w.pts[i + 1]))); };
+    const back = (p, e, d) => {
+      if (!d) return false;
+      const x = p[0] - e[0], y = p[1] - e[1], a = x * d[0] + y * d[1];
+      return a < 0 && Math.abs(x * d[1] - y * d[0]) <= 1e-9 * -a;
+    };
+    const out = [];
+    for (const w of wires) {
+      for (const last of [false, true]) {
+        const e = last ? w.pts[w.pts.length - 1] : w.pts[0];
+        if (!keys.has(SE.key(e))) continue;
+        const d = way(w.pts, e, last);
+        const near = pins.some(e, 2, p => Math.hypot(p[0] - e[0], p[1] - e[1]) <= 2 && !reaches(w, p) && !back(p, e, d)) ||
+          boxes.some(e, 0, b => e[0] > b[0] + 0.25 && e[0] < b[2] - 0.25 && e[1] > b[1] + 0.25 && e[1] < b[3] - 0.25) ||
+          segs.some(e, 1, s => s[0] !== w && dSeg(e, s[1], s[2]) <= 1);
+        if (near && !out.some(q => SE.same(q, e))) out.push(e);
+      }
+    }
+    return out;
+  }
+  // Pins of parts and Graphics that nothing is connected to: no wire ends, bends or runs over them, and no other pin
+  // is on them (shown in the editor, not exported): [{ p, id }].
+  function freePins(doc) {
+    const at = new Map();
+    const add = p => at.set(SE.key(p), (at.get(SE.key(p)) || 0) + 1);
+    const wires = [], pins = [];
+    for (const w of doc.items) {
+      if (w.t !== 'wire' || !w.pts || !w.pts.length) continue;
+      w.pts.forEach(add);
+      wires.push(w);
+    }
+    for (const it of doc.items) if (pinned(it)) pinsOf(doc, it).forEach(p => { add(p); pins.push({ p, id: it.id }); });
+    const onWire = inside(wires);
+    return pins.filter(({ p }) => at.get(SE.key(p)) === 1 && !onWire(p));
   }
 
   // Wire ends that sit on the given points (pins of moving parts …): [{wire, end: 0|1}].
@@ -937,6 +1190,15 @@
       }
     }
     return { b: bounds(doc, it), moved, pins, leads };
+  }
+  // The way the wire on each of an item's pins leaves it, a step [dx, dy] out of it: back along the lead its drawing
+  // draws to the pin, else from the middle of its box to the pin; null for a pin in the middle of its box.
+  function pinOut(doc, it) {
+    const B = bodyOf(doc, it);
+    return B.pins.map(p => {
+      const L = B.leads && B.leads.find(l => same(l.p, p));
+      return L ? [-L.d[0] || 0, -L.d[1] || 0] : leadDir(doc, it, p);
+    });
   }
   // Does segment ab lie on a lead of body B: on the straight line its drawing draws from one of its pins inwards, as
   // far as the middle of its box (the line from the pin to the middle, when the drawing is not known)? A pin in the
@@ -2158,8 +2420,8 @@
 
   SE.model = {
     pinned,
-    FORMAT, VERSION, newDoc, migrate, byId, pinsOf, bounds, simplify, onSegment, moveEnd, moveSegment,
-    junctions, looseEnds, endsAt, translate, turnPoint, turnItem, pageRect, isH, isV,
+    FORMAT, VERSION, newDoc, migrate, cleanItems, cleanSymbols, byId, pinsOf, bounds, simplify, onSegment, moveEnd, moveSegment,
+    junctions, looseEnds, missedEnds, freePins, pinOut, endsAt, translate, turnPoint, turnItem, pageRect, isH, isV,
     followPlan, followApply, followRestore, followCuts, netsOf, pathCost,
   };
 })(typeof window !== 'undefined' ? (window.SE = window.SE || {}) : module.exports);

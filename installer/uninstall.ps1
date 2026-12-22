@@ -7,7 +7,8 @@
 [CmdletBinding()]
 param(
     [string]$Root = '',
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$NoShortcuts             # tests: only the folder (the shortcuts, the taskbar pin and the Apps entry are left)
 )
 $ErrorActionPreference = 'Continue'
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -19,20 +20,37 @@ if (-not $Yes) {
 }
 Set-Location -LiteralPath $env:TEMP
 
-# Close the editor's own Edge windows (only those running with its profile).
+# Close the editor's own Edge windows (only those running with its profile),
 $needle = (Join-Path $Root 'edge').ToLowerInvariant()
-Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($needle) } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Seconds 1
+$edge = @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($needle) })
+# its launcher, which stays while the editor is open to install new releases,
+$launcher = (Join-Path $Root 'launch.ps1').ToLowerInvariant()
+$launchers = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($launcher) })
+foreach ($p in ($edge + $launchers)) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+# and the installer of a new release that a launcher may be running (from update\ in this folder, or a launcher's
+# child; looked for once the launchers are stopped, so that none starts one after): left running, it would go on in
+# the folder being removed and keep files in it open
+$updates = (Join-Path $Root 'update').ToLowerInvariant() + '\'
+$parents = @($launchers | ForEach-Object { $_.ProcessId })
+$installers = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.ProcessId -ne $PID -and (($parents -contains $_.ParentProcessId) -or ($_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($updates))) })
+foreach ($p in $installers) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+$ids = @(($edge + $launchers + $installers) | ForEach-Object { [int]$_.ProcessId })
+if ($ids.Count) { Wait-Process -Id $ids -Timeout 5 -ErrorAction SilentlyContinue }
 
-# Shortcuts
-$list = @()
-$sc = Join-Path $Root 'shortcuts.txt'
-if (Test-Path -LiteralPath $sc) { $list += Get-Content -LiteralPath $sc | Where-Object { $_ } }
-$list += (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Schematic Editor.lnk')
-foreach ($l in $list) { Remove-Item -Force -LiteralPath $l -ErrorAction SilentlyContinue }
+# Shortcuts and the Apps entry
+if (-not $NoShortcuts) {
+    $list = @()
+    $sc = Join-Path $Root 'shortcuts.txt'
+    if (Test-Path -LiteralPath $sc) { $list += Get-Content -LiteralPath $sc | Where-Object { $_ } }
+    $list += (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Schematic Editor.lnk')
+    foreach ($l in $list) { Remove-Item -Force -LiteralPath $l -ErrorAction SilentlyContinue }
+    Remove-Item -Recurse -Force -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AmcaSchematicEditor' -ErrorAction SilentlyContinue
+}
 
-Remove-Item -Recurse -Force -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AmcaSchematicEditor' -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force -LiteralPath $Root -ErrorAction SilentlyContinue
+# what was just stopped (or a virus scanner) may hold a file in it for a moment yet: tried again for up to 10 s
+for ($i = 0; ($i -lt 20) -and (Test-Path -LiteralPath $Root); $i++) {
+    if ($i) { Start-Sleep -Milliseconds 500 }
+    Remove-Item -Recurse -Force -LiteralPath $Root -ErrorAction SilentlyContinue
+}
 if (Test-Path -LiteralPath $Root) { Write-Host ('Some files could not be removed (in use?): ' + $Root) -ForegroundColor Yellow }
 else { Write-Host 'Schematic Editor has been removed.' -ForegroundColor Green }

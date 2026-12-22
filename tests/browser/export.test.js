@@ -189,6 +189,8 @@ test('the drawing alone measures text to its own box, not to the whole millimetr
 test('the Export dialog shows only the rows the chosen format and area use: dpi for PNG, keeping the drawing for SVG', async () => {
   const { page, errors, close } = await open();
   try {
+    // something drawn (with nothing drawn the drawing is no area to choose)
+    await page.evaluate(() => { SE.ed.doc.items.push({ t: 'box', id: 'B', x: 0, y: 0, w: 10, h: 5 }); SE.ed.changed('test'); });
     await page.keyboard.press('Control+e');
     await page.waitForSelector('#xInfo');
     const shown = () => page.evaluate(() => Object.fromEntries(['xDpiRow', 'xEmbedRow', 'xMarginRow']
@@ -200,6 +202,302 @@ test('the Export dialog shows only the rows the chosen format and area use: dpi 
     await page.check('input[name="scope"][value="drawing"]');
     assert.deepEqual(await shown(), { xDpiRow: true, xEmbedRow: false, xMarginRow: true });
     await page.keyboard.press('Escape');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('the Export dialog measures the drawing (and the selection) once when it opens: a margin typed, a format, a background or a resolution chosen, and the save measure nothing again', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.evaluate(() => {
+      const E = SE.ed;
+      E.doc.items.push({ t: 'box', id: 'B', x: 0, y: 0, w: 10, h: 5 }, { t: 'box', id: 'C', x: 20, y: 0, w: 4, h: 2 });
+      E.changed('test');
+      // each measure (and each export) draws the whole drawing for export: counted
+      const R = SE.render, items = R.items;
+      window.drawn = 0;
+      R.items = function (doc, mode) { if (mode === 'export') window.drawn++; return items.apply(this, arguments); };
+      window.saved = [];
+      window.showSaveFilePicker = async o => ({ name: o.suggestedName, createWritable: async () => {
+        let blob = null;
+        return { write: async b => { blob = b; }, close: async () => { window.saved.push(await blob.text()); } };
+      } });
+    });
+    const drawn = () => page.evaluate(() => { const n = window.drawn; window.drawn = 0; return n; });
+    const info = () => page.textContent('#xInfo');
+    await page.keyboard.press('Control+e');
+    await page.waitForSelector('dialog[open] #xInfo');
+    assert.equal(await drawn(), 1, 'opening: one measure');
+    await page.check('input[name="format"][value="svg"]');
+    await page.check('input[name="scope"][value="drawing"]');
+    assert.equal(await drawn(), 0, 'a choice: none');
+    await page.click('#xMargin', { clickCount: 3 });
+    await page.keyboard.type('3');
+    assert.equal(await drawn(), 0, 'a digit: none');
+    // the margin is added to what was measured: 24 × 5 steps, one line width, 3 mm all round
+    assert.equal(await info(), `${(24 * G + LW + 6).toFixed(1)} × ${(5 * G + LW + 6).toFixed(1)} mm`);
+    assert.match(await page.textContent('[data-area="drawing"]'), new RegExp(`\\(${Math.round(24 * G + LW + 6)} × ${Math.round(5 * G + LW + 6)} mm\\)`));
+    await page.check('input[name="format"][value="png"]');
+    await page.check('input[name="bg"][value="white"]');
+    await page.selectOption('#xDpi', '600');
+    assert.equal(await drawn(), 0, 'PNG, white, 600 dpi: none');
+    await page.check('input[name="format"][value="svg"]');
+    await page.check('input[name="bg"][value="page"]');
+    await drawn();
+    await page.click('#xSave');
+    await page.waitForFunction(() => window.saved.length === 1);
+    assert.equal(await drawn(), 1, 'the save: the file only');
+    const svg = await page.evaluate(() => window.saved[0]);
+    assert.ok(near(+svg.match(/width="([0-9.]+)mm"/)[1], 24 * G + LW + 6), 'saved with the margin typed');
+    // with a selection: the drawing and the selection, each measured once
+    await page.evaluate(() => SE.ed.select(['C']));
+    await page.keyboard.press('Control+e');
+    await page.waitForSelector('dialog[open] #xInfo');
+    assert.equal(await drawn(), 2, 'opening with a selection: two measures');
+    await page.check('input[name="scope"][value="selection"]');
+    await page.click('#xMargin', { clickCount: 3 });
+    await page.keyboard.type('1');
+    assert.equal(await info(), `${(4 * G + LW + 2).toFixed(1)} × ${(2 * G + LW + 2).toFixed(1)} mm`, 'the selection, with its margin');
+    await page.check('input[name="scope"][value="page"]');
+    await page.check('input[name="scope"][value="drawing"]');
+    assert.equal(await info(), `${(24 * G + LW + 2).toFixed(1)} × ${(5 * G + LW + 2).toFixed(1)} mm`, 'the drawing, with its margin');
+    assert.equal(await drawn(), 0, 'choices and a digit: none');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('Enter in a field of the Export dialog (the margin, the dpi, a choice) saves, as Save … does; Cancel and Esc only close', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.evaluate(() => {
+      SE.ed.doc.items.push({ t: 'box', id: 'B', x: 0, y: 0, w: 10, h: 5 }); SE.ed.changed('test');
+      // Windows' save dialog stands in: what is written under which name, or cancelled (window.cancel)
+      window.saved = []; window.asked = 0; window.cancel = false;
+      window.showSaveFilePicker = async o => {
+        window.asked++;
+        if (window.cancel) throw new DOMException('cancelled', 'AbortError');
+        return { name: o.suggestedName, createWritable: async () => {
+          let blob = null;
+          return { write: async b => { blob = b; }, close: async () => { window.saved.push({ name: o.suggestedName, type: blob.type, text: blob.type === 'image/svg+xml' ? await blob.text() : '', size: blob.size }); } };
+        } };
+      };
+    });
+    const dialog = async () => { await page.keyboard.press('Control+e'); await page.waitForSelector('dialog[open] #xInfo'); };
+    const closed = () => page.waitForFunction(() => !document.getElementById('dlg').open);
+    const saved = () => page.evaluate(() => window.saved.splice(0));
+    // the margin typed, then Enter: saved with that margin (10 × 5 steps, one line width and 5 mm all round)
+    await dialog();
+    await page.check('input[name="format"][value="svg"]');
+    await page.check('input[name="scope"][value="drawing"]');
+    await page.click('#xMargin', { clickCount: 3 });
+    await page.keyboard.type('5');
+    await page.keyboard.press('Enter');
+    await closed();
+    let s = await saved();
+    assert.equal(s.length, 1, 'Enter in the margin saves');
+    assert.ok(s[0].name.endsWith('.svg'));
+    const w = +s[0].text.match(/width="([0-9.]+)mm"/)[1];
+    assert.ok(near(w, 10 * G + LW + 10), `exported with the margin typed: ${w} mm wide`);
+    // PNG at a resolution of its own, Enter in the number
+    await dialog();
+    await page.check('input[name="format"][value="png"]');
+    await page.selectOption('#xDpi', 'custom');
+    await page.fill('#xDpiN', '200');
+    await page.focus('#xDpiN');
+    await page.keyboard.press('Enter');
+    await closed();
+    s = await saved();
+    assert.deepEqual(s.map(x => [x.name.slice(-4), x.type, x.size > 0]), [['.png', 'image/png', true]], 'Enter in the dpi saves the PNG');
+    // Enter on a choice
+    await dialog();
+    await page.check('input[name="format"][value="svg"]');
+    await page.focus('input[name="format"][value="svg"]');
+    await page.keyboard.press('Enter');
+    await closed();
+    assert.equal((await saved()).length, 1, 'Enter on a radio saves');
+    // the save dialog cancelled: the Export dialog stays, as after a click on Save …
+    await page.evaluate(() => { window.cancel = true; window.asked = 0; });
+    await dialog();
+    await page.focus('#xMargin');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.asked === 1);
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.getElementById('dlg').open), true, 'still open: nothing saved');
+    await page.click('#xSave');
+    await page.waitForFunction(() => window.asked === 2);
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.getElementById('dlg').open), true, 'a click: still open too');
+    // Cancel and Esc: closed, nothing asked
+    await page.evaluate(() => { window.cancel = false; window.asked = 0; });
+    await page.click('#xCancel');
+    await closed();
+    await dialog();
+    await page.keyboard.press('Escape');
+    await closed();
+    assert.deepEqual([await page.evaluate(() => window.asked), await saved()], [0, []]);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+// The SVG is checked as the text Copy to clipboard gives (a lone half of a surrogate pair breaks that text, though a
+// saved file, written as UTF-8, has U+FFFD in its place)
+test('a label holding characters XML has no place for (U+000B from a paste, a lone half of a surrogate pair …) exports as a well-formed SVG and a PNG, and opens again as it was', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const got = await page.evaluate(async () => {
+      const out = {};
+      for (const ch of ['\u000b', '\u0000', '\u0001', '\u000c', '\u001f', '\ufffe', '\uffff', '\ud800', '\udc00']) {
+        const d = SE.model.newDoc();
+        d.items = [{ t: 'arrow', id: 'a', a: [0, 0], b: [6, 0], label: 'U' }, { t: 'text', id: 't', x: 0, y: 5, text: 'x' }];
+        SE.ed.load(d, 'c.schematic.json');
+        // typed (or pasted) into the fields
+        const E = SE.ed;
+        E.doc.title = 'Buck' + ch;
+        E.doc.items[0].label = 'U' + ch + '_{in}';
+        E.doc.items[1].text = 'x' + ch + 'y';
+        E.changed('test');
+        const { svg } = SE.exporter.svg(E.doc, { scope: 'drawing', embed: true });
+        const bad = new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('parsererror');
+        let png;
+        try { png = (await SE.exporter.png(E.doc, { dpi: 96, scope: 'drawing', margin: 2, background: 'white' })).W > 0; } catch (e) { png = e.message; }
+        const back = SE.exporter.extract(svg);
+        out['U+' + ch.charCodeAt(0).toString(16).padStart(4, '0')] = {
+          xml: bad ? bad.textContent.replace(/\s+/g, ' ').slice(0, 100) : 'well-formed',
+          png,
+          back: [back.title, back.items[0].label, back.items[1].text].map(v => v.replace(ch, '<c>')),
+        };
+      }
+      return out;
+    });
+    for (const [k, r] of Object.entries(got)) assert.deepEqual(r, { xml: 'well-formed', png: true, back: ['Buck<c>', 'U<c>_{in}', 'x<c>y'] }, k);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('text pasted from Word or PowerPoint keeps its words apart at their line break (U+000B): drawn, exported and opened again', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const got = await page.evaluate(async () => {
+      const d = SE.model.newDoc();
+      d.page.size = 'fit';
+      d.title = 'Buck\u000bconverter';
+      d.items = [{ t: 'text', id: 't', x: 0, y: 4, text: 'Input\u000bvoltage' }, { t: 'box', id: 'b', x: 0, y: 8, w: 30, h: 10, text: 'Input\u000cvoltage' },
+        { t: 'arrow', id: 'a', a: [0, 24], b: [8, 24], label: 'U_{in}\u000bmax' }];
+      SE.ed.load(d, 'paste.schematic.json');
+      // each text's lines as drawn: a text, a box and a label draw a space there, on one line
+      const lines = t => [...t.children].map(l => l.textContent);
+      const drawn = ['t', 'b', 'a'].map(id => { const n = document.querySelector(`#drawing [data-id="${id}"]`); return lines(n.tagName === 'text' ? n : n.querySelector('text')); });
+      const { svg } = SE.exporter.svg(SE.ed.doc, { scope: 'drawing', embed: true });
+      const x = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      let png;
+      try { png = (await SE.exporter.png(SE.ed.doc, { dpi: 96, scope: 'drawing', margin: 2, background: 'white' })).W > 0; } catch (e) { png = e.message; }
+      const back = SE.exporter.extract(svg);
+      return {
+        drawn, png,
+        xml: x.querySelector('parsererror') ? 'broken' : 'well-formed',
+        exported: [...x.querySelectorAll('#schematic text')].map(lines),
+        title: x.querySelector('title').textContent,
+        back: [back.title, ...back.items.map(i => i.text || i.label)],
+      };
+    });
+    // a space between the words, never Inputvoltage
+    assert.deepEqual(got.drawn, [['Input voltage'], ['Input voltage'], ['Uin max']]);
+    assert.deepEqual(got.exported.sort(), [['Input voltage'], ['Input voltage'], ['Uin max']]);
+    assert.deepEqual([got.xml, got.png, got.title], ['well-formed', true, 'Buck converter']);
+    assert.deepEqual(got.back, ['Buck\u000bconverter', 'Input\u000bvoltage', 'Input\u000cvoltage', 'U_{in}\u000bmax'], 'the drawing keeps what was pasted');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('markup from a file holding a character by number that XML has no place for (&#11;, &#x1;, &#xFFFE; …) still exports a well-formed SVG and a PNG', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const got = await page.evaluate(async () => {
+      const out = {};
+      for (const ref of ['&#11;', '&#x1;', '&#12;', '&#0;', '&#xFFFE;', '&#xffff;', '&#xD800;', '&#1114112;', '&#x0000000B;']) {
+        const sym = `<path d="M0,-1 V1" style="stroke:#000000;stroke-width:0.25" stroke-dasharray="1${ref}"/><text x="0" y="0" style="font-size:1px">a${ref}b</text>`;
+        const shape = `<text x="0" y="1" style="font-size:1px">z${ref}z</text>`;
+        const d = SE.model.newDoc();
+        d.page.size = 'fit';
+        d.symbols.s = { name: 'S', box: [-1, -1, 1, 1], pins: [[0, -1], [0, 1]], markup: sym };
+        d.items = [{ t: 'part', id: 'p', sym: 's', x: 2, y: 2, r: 0, m: false }, { t: 'shape', id: 'sh', x: 6, y: 2, box: [0, 0, 2, 2], w: 2, h: 2, markup: shape }];
+        SE.ed.load(JSON.parse(JSON.stringify(d)), 'refs.schematic.json');
+        const r = { opened: SE.ed.doc.items.length };
+        // the SVG as a saved file holds it (the string as UTF-8, read back) read as XML, its texts, and the PNG
+        const check = async () => {
+          const { svg } = SE.exporter.svg(SE.ed.doc, { scope: 'drawing', embed: true });
+          const x = new DOMParser().parseFromString(await new Blob([svg]).text(), 'image/svg+xml');
+          let png;
+          try { png = (await SE.exporter.png(SE.ed.doc, { dpi: 96, scope: 'drawing', margin: 2, background: 'white' })).W > 0; } catch (e) { png = e.message; }
+          return { xml: x.querySelector('parsererror') ? 'broken' : 'well-formed', png, texts: [...x.querySelectorAll('#schematic text')].map(t => t.textContent) };
+        };
+        const loaded = await check();
+        r.loaded = [loaded.xml, loaded.png];
+        // the markup as the file has it, should it get past the library's check: the export leaves the reference out
+        SE.ed.doc.symbols.s.markup = sym;
+        SE.ed.doc.items.find(i => i.id === 'sh').markup = shape;
+        r.raw = await check();
+        out[ref] = r;
+      }
+      // the references themselves: those of XML's characters stay, the others go, escaped text is no reference
+      out.direct = SE.exporter.xmlSafe('<text>a&#11;b&#x1;c&#xFFFE;d&#xD800;e&#65;&#x1F600;&#10;&#xd;&#9;&#8203;&amp;#11;f\u000bg\u0001h</text>');
+      return out;
+    });
+    const { direct } = got;
+    delete got.direct;
+    for (const [ref, r] of Object.entries(got)) {
+      assert.deepEqual(r, { opened: 2, loaded: ['well-formed', true], raw: { xml: 'well-formed', png: true, texts: ['ab', 'zz'] } }, ref);
+    }
+    assert.equal(direct, '<text>abcde&#65;&#x1F600;&#10;&#xd;&#9;&#8203;&amp;#11;f gh</text>');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('a title is text, not markup: "&#0;", "&#11;" or "&#x1;" typed in it is exported as typed, as a text item draws it', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const got = await page.evaluate(() => {
+      const title = 'Codes &#0;, &#11;, &#x1; and &#65; <b>';
+      const d = SE.model.newDoc();
+      d.title = title;
+      d.items = [{ t: 'text', id: 't', x: 0, y: 4, text: title }];
+      SE.ed.load(d, 'title.schematic.json');
+      const { svg } = SE.exporter.svg(SE.ed.doc, { scope: 'drawing', embed: true });
+      const x = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      return {
+        xml: x.querySelector('parsererror') ? 'broken' : 'well-formed',
+        title: x.querySelector('title').textContent,
+        drawn: x.querySelector('#schematic text').textContent,
+        back: SE.exporter.extract(svg).title,
+      };
+    });
+    const title = 'Codes &#0;, &#11;, &#x1; and &#65; <b>';
+    assert.deepEqual(got, { xml: 'well-formed', title, drawn: title, back: title });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('a drawing whose labels nest thousands deep (a made-up file) opens whole, draws and exports', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const got = await page.evaluate(() => {
+      const out = {};
+      for (const [k, s] of Object.entries({ indices: 'x_{'.repeat(4000) + 'y', braces: '{'.repeat(20000) + 'x', switches: '{\\bf '.repeat(3000) + 'x' })) {
+        const d = SE.model.newDoc();
+        d.items = [{ t: 'text', id: 'deep', x: 0, y: 0, text: s }, { t: 'text', id: 'ok', x: 0, y: 5, text: 'fine' }];
+        let err = null;
+        try { SE.ed.load(d, k + '.schematic.json'); SE.ed.redraw(); } catch (e) { err = e.message; }
+        const { svg } = SE.exporter.svg(SE.ed.doc, { scope: 'drawing', embed: false });
+        out[k] = {
+          err,
+          drawn: ['deep', 'ok'].map(id => { const n = document.querySelector(`#drawing [data-id="${id}"]`); return !!n && /[xy]|fine/.test(n.textContent); }),
+          xml: new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('parsererror') ? 'broken' : 'well-formed',
+        };
+      }
+      return out;
+    });
+    for (const [k, r] of Object.entries(got)) assert.deepEqual(r, { err: null, drawn: [true, true], xml: 'well-formed' }, k);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

@@ -1,5 +1,6 @@
-// The link to the symbol repo: which sheet is in use, whether GitHub has a newer one, and pulling it.
-// Network: two GET requests to GitHub's public API and raw files, nothing about the drawing is sent.
+// The link to the symbol repo: which sheet is in use, whether GitHub has a newer one, and pulling it. And the editor's
+// own repository: its latest release.
+// Network: GET requests to GitHub's public API and raw files, nothing about the drawing is sent.
 (function (SE) {
   'use strict';
   const REPO = 'upb-lea/Inkscape_electric_Symbols';
@@ -35,7 +36,9 @@
   }
 
   async function pull(info) {
-    const r = await fetch(RAW(info.sha), { cache: 'no-store' });
+    let r;
+    try { r = await fetch(RAW(info.sha), { cache: 'no-store' }); }
+    catch (e) { throw new Error('GitHub could not be reached (offline, or blocked by a proxy?)'); }   // the browser says only "Failed to fetch"
     if (!r.ok) throw new Error(`download failed (${r.status})`);
     const svg = await r.text();
     if (!/<svg[\s>]/.test(svg) || !/<symbol[\s>]/.test(svg)) throw new Error('the file is not the symbol sheet');
@@ -54,5 +57,44 @@
     return { added, removed, changed };
   }
 
-  SE.update = { REPO, FILE, activeSheet, check, pull, diff, COMPARE, COMMIT };
+  // ------------------------------------------------------------ the editor's releases
+  // The editor's repository: the one its launcher names (config.json may name a fork), else this one.
+  const APP_REPO = 'amca-ee/Schematic_Editor';
+  function appRepo() {
+    let r = null;
+    try { r = new URLSearchParams(location.search).get('repo'); } catch (e) { /* no address */ }
+    return r && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(r) && !/^\.+$/.test(r.split('/')[1]) ? r : APP_REPO;
+  }
+  const RELEASES = repo => `https://github.com/${repo}/releases`;
+  const VERSION_RE = /^v?\d+(\.\d+){1,3}$/;
+  // a newer than b (versions as x.y.z, a leading v allowed; a part left out is 0)
+  function newerVersion(a, b) {
+    const p = s => String(s).replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
+    const x = p(a), y = p(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      const d = (x[i] || 0) - (y[i] || 0);
+      if (d) return d > 0;
+    }
+    return false;
+  }
+  // The latest release of the editor: { version, url, date, repo }
+  async function latestRelease(repo) {
+    const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}${r.status === 403 || r.status === 429 ? ' (rate limit: try again in an hour)' : r.status === 404 ? ' (no release yet)' : ''}`);
+    const j = await r.json();
+    const tag = String(j.tag_name || '');
+    if (!VERSION_RE.test(tag)) throw new Error(`the latest release is not a version (${tag || 'no tag'})`);
+    const version = tag.replace(/^v/, '');
+    const own = `${RELEASES(repo)}/tag/${encodeURIComponent(tag)}`;
+    const url = typeof j.html_url === 'string' && j.html_url.startsWith(`https://github.com/`) ? j.html_url : own;
+    return { version, url, date: String(j.published_at || ''), repo };
+  }
+  // { newer: bool, info } for the version in use
+  async function checkApp(current) {
+    const info = await latestRelease(appRepo());
+    try { await SE.store.set('lastAppCheck', { at: Date.now(), info }); } catch (e) { /* no storage */ }
+    return { newer: newerVersion(info.version, current), info };
+  }
+
+  SE.update = { REPO, FILE, activeSheet, check, pull, diff, COMPARE, COMMIT, APP_REPO, appRepo, RELEASES, VERSION_RE, newerVersion, latestRelease, checkApp };
 })(window.SE = window.SE || {});

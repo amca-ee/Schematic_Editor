@@ -58,18 +58,41 @@ if (-not $Edge) { Fail 'Microsoft Edge was not found. Install it from https://ww
 Write-Host $Edge
 
 # ---------------------------------------------------------------- 2. the editor
+# Copied into app.new, then swapped in: the editor before goes to app.prev. A virus scanner or the search indexer may
+# hold a folder for a moment just after files were written to it, and Windows then refuses to rename or delete it:
+# each step is tried again for up to 15 s. If the new editor still cannot be put in place, the one before is.
+function Retry([scriptblock]$op) {
+    for ($i = 1; ; $i++) {
+        try {
+            & $op
+            # a TerminatingError line just above in this log was a try that found a folder held: it is done now
+            if ($i -gt 1) { Write-Host ('(done at try ' + $i + ': a folder was held for a moment, by a virus scan or Explorer)') }
+            return
+        }
+        catch { if ($i -ge 60) { throw }; Start-Sleep -Milliseconds 250 }
+    }
+}
 Step 'Copying the editor'
 $App = Join-Path $Root 'app'
 $New = Join-Path $Root 'app.new'
 $Prev = Join-Path $Root 'app.prev'
-if (Test-Path -LiteralPath $New) { Remove-Item -Recurse -Force -LiteralPath $New }
+if (Test-Path -LiteralPath $New) { Retry { Remove-Item -Recurse -Force -LiteralPath $New } }
 Copy-Item -Recurse -LiteralPath $AppSrc -Destination $New
 if (-not (Test-Path -LiteralPath (Join-Path $New 'index.html'))) { Fail 'Copying the editor failed.' }
 if (Test-Path -LiteralPath $App) {
-    if (Test-Path -LiteralPath $Prev) { Remove-Item -Recurse -Force -LiteralPath $Prev }
-    Rename-Item -LiteralPath $App -NewName 'app.prev'
+    if (Test-Path -LiteralPath $Prev) { Retry { Remove-Item -Recurse -Force -LiteralPath $Prev } }
+    Retry { Rename-Item -LiteralPath $App -NewName 'app.prev' }
 }
-Rename-Item -LiteralPath $New -NewName 'app'
+try { Retry { Rename-Item -LiteralPath $New -NewName 'app' } }
+catch {
+    $why = $_.Exception.Message
+    # the editor before back in app (also when an update before this one failed half way and left it in app.prev)
+    if (-not (Test-Path -LiteralPath (Join-Path $App 'index.html')) -and (Test-Path -LiteralPath (Join-Path $Prev 'index.html'))) {
+        try { Retry { Rename-Item -LiteralPath $Prev -NewName 'app' } } catch { }
+    }
+    if (Test-Path -LiteralPath (Join-Path $App 'index.html')) { Fail ('The new editor could not be put in place (' + $why + '); the editor before is kept.') }
+    Fail ('The new editor could not be put in place (' + $why + '), and the editor before could not be put back: run the installer again.')
+}
 Set-Content -LiteralPath (Join-Path $Root 'version.txt') -Value $Version -Encoding ASCII
 
 # ---------------------------------------------------------------- 3. launcher, uninstaller, icon

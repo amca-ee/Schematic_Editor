@@ -33,9 +33,11 @@
       el.setAttribute('x', f(Math.floor(v.x / (5 * G)) * 5 * G)); el.setAttribute('y', f(Math.floor(v.y / (5 * G)) * 5 * G));
       el.setAttribute('width', f(w / v.s + 10 * G)); el.setAttribute('height', f(h / v.s + 10 * G));
     }
-    $('stZoom').textContent = `${Math.round(v.s / 3.7795 * 100)} %`;
+    $('stZoom').textContent = `${Math.round(v.s / PX100 * 100)} %`;
     drawOverlay();
   }
+  const PX100 = 96 / 25.4;                             // screen px per mm at 100 %
+  const FIT_MAX = 8 * PX100;                           // F zooms in on a small drawing no closer than 800 %
   function zoomAt(cx, cy, k) {
     const v = E.view;
     const ns = Math.min(80, Math.max(0.5, v.s * k));
@@ -43,6 +45,9 @@
     v.s = ns; v.x = wx - cx / ns; v.y = wy - cy / ns;
     setView();
   }
+  function zoomCenter(k) { const r = svg.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, k); }
+  E.zoomBy = zoomCenter;                                // about the middle of the view
+  E.zoomTo = pct => zoomCenter(pct / 100 * PX100 / E.view.s);
   function drawingBBox() {          // mm, from what is drawn (labels and text included)
     try {
       const b = drawing.getBBox();
@@ -51,19 +56,56 @@
     return null;
   }
   E.drawingBBox = drawingBBox;
-  function fit() {
+  // The view on a box (mm) and margin (mm) all round, in its middle; k: the box that much larger; no closer than max.
+  function fitBox(b, margin, max, k) {
     const r = svg.getBoundingClientRect();
-    let b = drawingBBox();
-    const pg = M.pageRect(E.doc, b);
-    b = b ? SE.union(b, [pg[0], pg[1], pg[0] + pg[2], pg[1] + pg[3]]) : [pg[0], pg[1], pg[0] + pg[2], pg[1] + pg[3]];
-    const w = b[2] - b[0] || 50, h = b[3] - b[1] || 50;
-    const s = Math.min(r.width / (w * 1.1), r.height / (h * 1.1), 40);
-    E.view.s = Math.max(0.5, s);
+    if (!r.width || !r.height) return;
+    const w = ((b[2] - b[0]) + 2 * margin) * (k || 1) || 50, h = ((b[3] - b[1]) + 2 * margin) * (k || 1) || 50;
+    E.view.s = Math.max(0.5, Math.min(r.width / w, r.height / h, max));
     E.view.x = (b[0] + b[2]) / 2 - r.width / 2 / E.view.s;
     E.view.y = (b[1] + b[3]) / 2 - r.height / 2 / E.view.s;
     setView();
   }
+  // F, Ctrl+0 and Fit: the drawing and 5 mm round it, or the whole page when nothing is drawn. mode 'page' (Shift+F):
+  // the whole page, and what is drawn off it.
+  function fit(mode) {
+    const b = drawingBBox();
+    if (mode !== 'page' && b && E.doc.items.length) { fitBox(b, 5, FIT_MAX); return; }
+    const pg = M.pageRect(E.doc, b);
+    const a = [pg[0], pg[1], pg[0] + pg[2], pg[1] + pg[3]];
+    fitBox(b ? SE.union(a, b) : a, 0, 40, 1.1);
+  }
   E.fit = fit;
+  // A drawing as it opens: fitted when something is drawn; an empty one at 200 % with the page's top left corner just
+  // inside the view, as draw.io opens a page, to start drawing at a size to work at.
+  function startView() {
+    if (E.doc.items.length && drawingBBox()) { fit(); return; }
+    const pg = M.pageRect(E.doc, null);
+    E.view.s = 2 * PX100;
+    E.view.x = pg[0] - 20 / E.view.s; E.view.y = pg[1] - 20 / E.view.s;
+    setView();
+  }
+  E.startView = startView;
+  // The zoom control's menu, drawn as the right-click menu is (its clicks and keys are the menu's: a click runs the
+  // command, see ZOOMS), above the percentage.
+  function zoomMenu() {
+    const m = $('menu'), b = $('stZoom');
+    if (!m || !b) return;
+    const it = (cmd, label, key) => `<button type="button" role="menuitem" data-m="${cmd}"><span>${label}</span><kbd>${key}</kbd></button>`;
+    m.innerHTML = it('zoomFit', 'Fit drawing', 'F') + it('zoomPage', 'Whole page', 'Shift+F') + '<hr>' +
+      [100, 200, 400].map(p => it('zoom' + p, `${p} %`, '')).join('');
+    m.hidden = false;
+    // the menu's close (ui.js) gives the keys back to the button that opened it, and says so on it
+    m.dataset.opener = 'stZoom';
+    b.setAttribute('aria-expanded', 'true');
+    const r = b.getBoundingClientRect(), mr = m.getBoundingClientRect();
+    m.style.left = Math.max(4, Math.min(r.left, innerWidth - mr.width - 4)) + 'px';
+    m.style.top = Math.max(4, r.top - mr.height - 4) + 'px';
+    m.querySelector('button').focus();
+  }
+  const isZoomMenu = m => !!m && !m.hidden && !!m.querySelector('[data-m="zoomFit"]');
+  const ZOOMS = { zoomFit: () => fit(), zoomPage: () => fit('page'), zoom100: () => E.zoomTo(100), zoom200: () => E.zoomTo(200), zoom400: () => E.zoomTo(400) };
+  on('cmd', c => { if (ZOOMS[c]) ZOOMS[c](); });
 
   // ------------------------------------------------------------ drawing
   function redraw() {
@@ -81,11 +123,77 @@
     }
     $('page').style.fill = bg;
     $('page').classList.toggle('transparent', E.doc.background === 'none');
-    const nl = E.lockedCount();
-    $('stSize').textContent = (b ? `Drawing ${(b[2] - b[0]).toFixed(1)} × ${(b[3] - b[1]).toFixed(1)} mm · page ${pg[2].toFixed(1)} × ${pg[3].toFixed(1)} mm` : `Page ${pg[2].toFixed(1)} × ${pg[3].toFixed(1)} mm`) + (nl ? ` · ${nl} locked` : '');
+    // the drawing's size (the page's in its tooltip), or the page's when nothing is drawn, and what is locked: in
+    // parts the status bar can leave out when it is narrow (the size first; canvas.css)
+    const nl = E.lockedCount(), mm = (w, h) => `${w.toFixed(1)} × ${h.toFixed(1)} mm`, st = $('stSize');
+    const html = `<span class="dim">${b ? `Drawing ${mm(b[2] - b[0], b[3] - b[1])}` : `Page ${mm(pg[2], pg[3])}`}</span>` +
+      (nl ? `<span class="lk"><span class="sep"> · </span>${nl} locked</span>` : '');
+    if (st.innerHTML !== html) st.innerHTML = html;
+    st.title = (b ? `The drawing is ${mm(b[2] - b[0], b[3] - b[1])}; the page ` : 'The page ') + mm(pg[2], pg[3]) +
+      (nl ? `. ${nl} item${nl > 1 ? 's are' : ' is'} locked: Ctrl+Shift+L unlocks everything.` : '');
+    // what is unconnected, at each move of a drag too: the rings and the count clear as a pin reaches a wire's end
+    // (the checks are quick, model.js buckets: a few ms at 2000 items)
+    unconnected();
+    fitStatus();
     drawOverlay();
   }
   E.redraw = redraw;
+  // The status bar fits its width, nothing cut off: the hint first, ending in … when it has to (its tooltip has it
+  // all). While it has less room than its main texts need (nothing or a part selected), the read-outs leave out their
+  // less useful parts in turn (canvas.css #status.fit1 … fit4): the library's date, the library's version (its name
+  // and its dot for news stay), the drawing's size (what is locked stays), the pointer's place. Worked out when the
+  // read-outs or the bar's width change, not with the selection, so that they stay put as it changes.
+  let fitKey = '', hintRoom = 0;
+  function fitStatus() {
+    const st = $('status'), hn = $('stHint'), lib = $('libBtn'), fr = $('stFree');
+    if (!st || !hn) return;
+    const key = [st.clientWidth, !!$('stPos').textContent, $('stSize').textContent, fr && !fr.hidden && fr.textContent, lib && lib.textContent, lib && lib.className].join('|');
+    if (key === fitKey || !st.clientWidth) return;
+    fitKey = key;
+    if (!hintRoom) {
+      const c = document.createElement('canvas').getContext('2d');
+      c.font = getComputedStyle(hn).font;
+      hintRoom = Math.ceil(Math.max(c.measureText(HINTS.select[0]).width, c.measureText(SEL_HINTS.part[0]).width)) + 2;
+    }
+    for (let k = 0; k <= 4; k++) {
+      for (let j = 1; j <= 4; j++) st.classList.toggle('fit' + j, j <= k);
+      if (st.scrollWidth <= st.clientWidth && hn.getBoundingClientRect().width >= hintRoom) break;
+    }
+  }
+  // What is connected to nothing (marked in the editor, never exported), worked out when the drawing changes: wire
+  // ends that stop next to a pin or a wire without joining it, ringed in red and counted in the status bar (a click
+  // there selects their wires); other wire ends on nothing (out in the open: outside connections) a small quiet ring,
+  // as 0.2.0 drew them; and pins of parts and Graphics, ringed only on the part under the pointer or selected (a gate
+  // or an outside connection is often left open on purpose).
+  let unwired = { pins: [], ends: [], open: [], free: new Set() };
+  const pinKey = (id, p) => id + '|' + SE.key(p);
+  function unconnected() {
+    const loose = M.looseEnds(E.doc), missed = M.missedEnds(E.doc, loose);
+    unwired = { pins: M.freePins(E.doc), ends: missed, open: loose.filter(p => !missed.some(q => SE.same(p, q))) };
+    unwired.free = new Set(unwired.pins.map(o => pinKey(o.id, o.p)));
+    const n = unwired.ends.length, k = unwired.pins.length, o = unwired.open.length, b = $('stFree');
+    if (!b) return;
+    b.hidden = !n;
+    b.textContent = `${n} loose end${n === 1 ? '' : 's'}`;
+    // the tooltip says where they are (mm, as the pointer's place reads), and what else is open on purpose
+    const at = unwired.ends.slice(0, 6).map(p => `x ${(p[0] * G).toFixed(1)} y ${(p[1] * G).toFixed(1)}`).join('; ') + ' mm' + (n > 6 ? `; ${n - 6} more` : '');
+    b.title = [n ? `${n} wire end${n > 1 ? 's stop' : ' stops'} next to a pin or a wire without joining it (${at}): click to select ${n > 1 ? 'their wires' : 'its wire'} and show ${n > 1 ? 'them' : 'it'}.` : '',
+      o ? `${o} wire end${o > 1 ? 's end' : ' ends'} in the open (an outside connection): not counted.` : '',
+      k ? `${k} pin${k > 1 ? 's' : ''} of parts ${k > 1 ? 'are' : 'is'} free (a gate or an outside connection left open): a part under the pointer or selected shows its own.` : ''].filter(Boolean).join('\n');
+  }
+  E.unconnected = () => ({ pins: unwired.pins.map(o => ({ p: o.p.slice(), id: o.id })), ends: unwired.ends.map(p => p.slice()), open: unwired.open.map(p => p.slice()) });
+  // The wires with an open end, selected and in view.
+  function showUnconnected() {
+    const ids = new Set();
+    for (const w of E.doc.items) if (w.t === 'wire' && unwired.ends.some(p => SE.same(p, w.pts[0]) || SE.same(p, w.pts[w.pts.length - 1]))) ids.add(w.id);
+    if (!ids.size) return;
+    if (E.tool !== 'select') setTool('select');
+    select([...ids]);
+    let b = null;
+    for (const id of ids) { const it = M.byId(E.doc, id); if (it) b = SE.union(b, itemBoxMm(it)); }
+    if (b) fitBox(b, 5, FIT_MAX);
+  }
+  E.showUnconnected = showUnconnected;
 
   const el = (tag, attrs) => {
     const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -96,7 +204,7 @@
     let b = null;
     const mb = M.bounds(E.doc, it);
     if (mb && it.t !== 'text') b = [mb[0] * G, mb[1] * G, mb[2] * G, mb[3] * G];
-    for (const n of drawing.querySelectorAll(`[data-id="${it.id}"]`)) {
+    for (const n of drawing.querySelectorAll(`[data-id="${CSS.escape(it.id)}"]`)) {
       // a part's or a drawing's own group is turned and scaled: getBBox() gives its box before that (bounds has it)
       if ((it.t === 'part' && n.classList.contains('part')) || (it.t === 'shape' && n.classList.contains('shape'))) continue;
       if (it.t === 'wire' || it.t === 'box') continue;
@@ -105,14 +213,43 @@
     return b;
   }
   E.itemBoxMm = itemBoxMm;
+  // How wide an item's lines are drawn (mm), as render.js draws them: a box's outline, an arrow's shaft, a part's or
+  // a Graphic's symbol lines; a text or a picture has none
+  function lineOf(it) {
+    const d = E.doc, w = SE.STYLE.stroke;
+    if (it.t === 'box') return it.stroke === 'none' ? 0 : it.sw || d.lineWidth || w;
+    if (it.t === 'arrow') return it.w || d.lineWidth || w;
+    if (it.t === 'part' || it.t === 'shape') return it.sw || d.symbolLineWidth || w;
+    return 0;
+  }
 
   function drawOverlay() {
     if (!overlay) return;
     overlay.textContent = '';
     const px = 1 / E.view.s;
     const doc = E.doc;
-    // loose wire ends
-    for (const p of M.looseEnds(doc)) overlay.appendChild(el('circle', { class: 'loose', cx: f(p[0] * G), cy: f(p[1] * G), r: f(3 * px), 'stroke-width': f(1.2 * px) }));
+    // an open red ring, r px across the middle of its line
+    const ring = (p, cls, r) => overlay.appendChild(el('circle', { class: cls, cx: f(p[0] * G), cy: f(p[1] * G), r: f(r * px), 'stroke-width': f(Math.min(1.5, 0.4 * r) * px) }));
+    // An item's pins, and round each one connected to nothing a ring too (free: the part under the pointer, or a
+    // selected one; not every part's while wiring)
+    const pinmarks = (it, free) => {
+      for (const p of M.pinsOf(doc, it)) {
+        overlay.appendChild(el('circle', { class: 'pinmark', cx: f(p[0] * G), cy: f(p[1] * G), r: f(3.5 * px), 'stroke-width': f(1.5 * px) }));
+        if (free && unwired.free.has(pinKey(it.id, p))) ring(p, 'loose free', 6.5);
+      }
+    };
+    // A handle: an invisible area of 16 px under it takes the pointer (the handle itself is drawn 6 to 8 px), with the
+    // handle's cursor; the two in one group that carries the handle's name (one element per handle, as before).
+    const handle = (cx, cy, h, cursor, shape) => {
+      const g = overlay.appendChild(el('g', { 'data-h': h, style: `cursor:${cursor}` }));
+      g.appendChild(el('circle', { class: 'hhit', cx: f(cx), cy: f(cy), r: f(8 * px) }));
+      g.appendChild(el(shape[0], shape[1]));
+    };
+    // wire ends connected to nothing: red rings (never exported) that grow with the zoom, half a grid step on screen,
+    // 2.5 to 6 px (at a low zoom they would hide the parts)
+    const rr = Math.max(2.5, Math.min(6, 0.5 * G * E.view.s));
+    for (const p of unwired.ends) ring(p, 'loose', rr);
+    for (const p of unwired.open) ring(p, 'loose open', 3);
     // selection
     for (const id of E.sel) {
       const it = M.byId(doc, id);
@@ -124,35 +261,42 @@
           it.pts.slice(0, -1).forEach((p, k) => {
             const q = it.pts[k + 1];
             const mx = (p[0] + q[0]) / 2 * G, my = (p[1] + q[1]) / 2 * G;
-            overlay.appendChild(el('rect', { class: 'seghandle', x: f(mx - 3 * px), y: f(my - 3 * px), width: f(6 * px), height: f(6 * px), 'data-h': `seg:${id}:${k}` }));
+            // a segment moves across itself: up and down when it is horizontal
+            handle(mx, my, `seg:${id}:${k}`, M.isH(p, q) ? 'ns-resize' : 'ew-resize',
+              ['rect', { class: 'seghandle', x: f(mx - 3 * px), y: f(my - 3 * px), width: f(6 * px), height: f(6 * px) }]);
           });
-          [0, it.pts.length - 1].forEach((k, e) => overlay.appendChild(el('circle', { class: 'handle', cx: f(it.pts[k][0] * G), cy: f(it.pts[k][1] * G), r: f(4 * px), 'stroke-width': f(1.2 * px), 'data-h': `end:${id}:${e}` })));
+          [0, it.pts.length - 1].forEach((k, e) => handle(it.pts[k][0] * G, it.pts[k][1] * G, `end:${id}:${e}`, 'move',
+            ['circle', { class: 'handle', cx: f(it.pts[k][0] * G), cy: f(it.pts[k][1] * G), r: f(4 * px), 'stroke-width': f(1.2 * px) }]));
         }
         continue;
       }
-      const b = itemBoxMm(it);
-      if (b) overlay.appendChild(el('rect', { class: 'selbox', x: f(b[0] - 2 * px), y: f(b[1] - 2 * px), width: f(b[2] - b[0] + 4 * px), height: f(b[3] - b[1] + 4 * px), 'stroke-width': f(px), 'stroke-dasharray': `${f(4 * px)} ${f(3 * px)}` }));
+      // 2 px outside the item's lines, which go out of its box by half their width (a box's outline: at a high zoom
+      // the dashes would be under it)
+      const b = itemBoxMm(it), o = lineOf(it) / 2 + 2 * px;
+      if (b) overlay.appendChild(el('rect', { class: 'selbox', x: f(b[0] - o), y: f(b[1] - o), width: f(b[2] - b[0] + 2 * o), height: f(b[3] - b[1] + 2 * o), 'stroke-width': f(px), 'stroke-dasharray': `${f(4 * px)} ${f(3 * px)}` }));
       if (E.sel.size === 1 && it.t === 'arrow') {
-        for (const k of ['a', 'b']) overlay.appendChild(el('circle', { class: 'handle', cx: f(it[k][0] * G), cy: f(it[k][1] * G), r: f(4 * px), 'stroke-width': f(1.2 * px), 'data-h': `${k}:${id}` }));
+        for (const k of ['a', 'b']) handle(it[k][0] * G, it[k][1] * G, `${k}:${id}`, 'move', ['circle', { class: 'handle', cx: f(it[k][0] * G), cy: f(it[k][1] * G), r: f(4 * px), 'stroke-width': f(1.2 * px) }]);
       }
       if (E.sel.size === 1 && (it.t === 'box' || it.t === 'image')) {
-        overlay.appendChild(el('rect', { class: 'handle', x: f((it.x + it.w) * G - 4 * px), y: f((it.y + it.h) * G - 4 * px), width: f(8 * px), height: f(8 * px), 'stroke-width': f(1.2 * px), 'data-h': `rs:${id}` }));
+        const x = (it.x + it.w) * G, y = (it.y + it.h) * G;
+        handle(x, y, `rs:${id}`, 'nwse-resize', ['rect', { class: 'handle', x: f(x - 4 * px), y: f(y - 4 * px), width: f(8 * px), height: f(8 * px), 'stroke-width': f(1.2 * px) }]);
       }
       const sb = E.sel.size === 1 && (it.t === 'part' || it.t === 'shape') && !it.locked ? M.bounds(doc, it) : null;
       if (sb) {
         // the corners of the symbol itself (not of its labels) size it (Shift: in 1 % steps)
-        [[sb[0], sb[1]], [sb[2], sb[1]], [sb[2], sb[3]], [sb[0], sb[3]]].map(c => [c[0] * G, c[1] * G]).forEach((c, k) => overlay.appendChild(el('rect', {
-          class: 'handle corner', x: f(c[0] - 3.5 * px), y: f(c[1] - 3.5 * px), width: f(7 * px), height: f(7 * px), 'stroke-width': f(1.2 * px),
-          'data-h': `ps:${id}:${k}`, style: `cursor:${k % 2 ? 'nesw' : 'nwse'}-resize`,
-        })));
+        [[sb[0], sb[1]], [sb[2], sb[1]], [sb[2], sb[3]], [sb[0], sb[3]]].map(c => [c[0] * G, c[1] * G]).forEach((c, k) => handle(c[0], c[1], `ps:${id}:${k}`,
+          `${k % 2 ? 'nesw' : 'nwse'}-resize`, ['rect', { class: 'handle corner', x: f(c[0] - 3.5 * px), y: f(c[1] - 3.5 * px), width: f(7 * px), height: f(7 * px), 'stroke-width': f(1.2 * px) }]));
       }
-      if (M.pinned(it)) for (const p of M.pinsOf(doc, it)) overlay.appendChild(el('circle', { class: 'pinmark', cx: f(p[0] * G), cy: f(p[1] * G), r: f(2.5 * px), 'stroke-width': f(px) }));
+      if (M.pinned(it)) pinmarks(it, true);
     }
-    // pins of all parts while wiring
+    // pins of all parts while wiring; with the Select tool, those of the part or Graphic under the pointer
     if (E.tool === 'wire') {
-      for (const it of doc.items) if (M.pinned(it)) for (const p of M.pinsOf(doc, it)) overlay.appendChild(el('circle', { class: 'pinmark', cx: f(p[0] * G), cy: f(p[1] * G), r: f(2.5 * px), 'stroke-width': f(px) }));
+      for (const it of doc.items) if (M.pinned(it)) pinmarks(it, false);
+    } else if (E.tool === 'select' && E.hover && !E.sel.has(E.hover)) {
+      const it = M.byId(doc, E.hover);
+      if (it && M.pinned(it)) pinmarks(it, true);
     }
-    if (E.hot) overlay.appendChild(el('circle', { class: 'pinhot', cx: f(E.hot[0] * G), cy: f(E.hot[1] * G), r: f(5 * px), 'stroke-width': f(px) }));
+    if (E.hot) overlay.appendChild(el('circle', { class: 'pinhot', cx: f(E.hot[0] * G), cy: f(E.hot[1] * G), r: f(6 * px), 'stroke-width': f(px) }));
     // tool previews
     const D = E.drag;
     if (D && D.type === 'band' && D.cur) {
@@ -162,6 +306,8 @@
     if (E.wire && E.cursor) {
       const pts = E.wire.pts.concat(routeTo(E.wire, E.cursor));
       overlay.appendChild(el('path', { class: 'preview', d: 'M' + pts.map(p => `${f(p[0] * G)},${f(p[1] * G)}`).join(' L'), 'stroke-width': f(Math.max(1.5 * px, E.doc.lineWidth)) }));
+      // the pins it goes round (a wire over a pin would join it: a short), lit
+      for (const q of E.wire.blocked || []) overlay.appendChild(el('circle', { class: 'pinhot blocked', cx: f(q[0] * G), cy: f(q[1] * G), r: f(6 * px), 'stroke-width': f(px) }));
     }
     if (D && (D.type === 'newArrow' || D.type === 'newBox') && D.cur) {
       const a = D.a, b = D.cur;
@@ -191,8 +337,11 @@
   let steps = 0, edits = 0;
   let run = null;                                  // the arrow keys' run of moves (E.nudge)
   const selKey = () => [...E.sel].sort().join('\n');
-  // Returns the oldest step when it had to go to make room.
+  // Returns the oldest step when it had to go to make room. An edit box open on the drawing ends first, its text kept
+  // (as a click elsewhere ends it): what is done now (a picture dropped, a paste, an insert) is a step of its own after
+  // the edit's, and Escape in the box can no longer take it back with the edit. The box's own first change is not.
   function checkpoint() {
+    if (ip && !ip.typing) closeInPlace(true);
     steps++;
     E.hist.push(snapshot());
     const out = E.hist.length > 300 ? E.hist.shift() : null;
@@ -207,13 +356,16 @@
     scheduleSave();
   }
   E.checkpoint = checkpoint; E.changed = changed;
+  // (an edit box open on the drawing ends first, its text kept: its step is the one undone)
   function undo() {
+    closeInPlace(true);
     if (!E.hist.length) return;
     E.redoStack.push(snapshot());
     E.doc = JSON.parse(E.hist.pop());
     pruneSel(); changed('undo'); emit('sel');
   }
   function redo() {
+    closeInPlace(true);
     if (!E.redoStack.length) return;
     E.hist.push(snapshot());
     E.doc = JSON.parse(E.redoStack.pop());
@@ -230,11 +382,20 @@
       E.saveNow();
     }, 400);
   }
-  // The drawing in this browser's storage, for the next start; 'dirty' says it has changes not saved to its file.
+  // The drawing in this browser's storage, for the next start; 'dirty' says it has changes not saved to its file, 'at'
+  // when it was written. True when the backup now holds the drawing, false when it could not be written (too large:
+  // 'storageFull' says so, once). A text emptied in the edit box that is still open is left out, as closing the box
+  // leaves it out (the window closed with it open): a new one leaves the drawing as it was before it.
   E.saveNow = () => {
     clearTimeout(saveTimer);
-    try { localStorage.setItem('se:autosave', JSON.stringify({ doc: E.doc, name: E.fileName, dirty: !!E.dirty, at: Date.now() })); }
-    catch (e) { if (!E.warnedFull) { E.warnedFull = true; emit('storageFull', e); } }
+    let doc = E.doc, dirty = !!E.dirty;
+    const s = ip, it = s && s.id ? M.byId(doc, s.id) : null;
+    if (it && it.t === 'text' && !String(it.text || '').trim()) {
+      doc = Object.assign({}, doc, { items: doc.items.filter(i => i !== it) });
+      if (s.made && s.step) dirty = !!s.step.dirty;
+    }
+    try { localStorage.setItem('se:autosave', JSON.stringify({ doc, name: E.fileName, dirty, at: Date.now() })); return true; }
+    catch (e) { if (!E.warnedFull) { E.warnedFull = true; emit('storageFull', e); } return false; }
   };
 
   // ------------------------------------------------------------ selection
@@ -287,10 +448,18 @@
     if (g === 'Diodes and thyristors') return /thyristor|triac|diac/.test(n) ? 'Th' : 'D';
     if (g === 'Transistors') return 'T';
     if (g === 'Switches') return 'S';
+    // sources as the sheet names them: U for a voltage (a PV array, the grid, a generator too), I for a current
+    if (/current source/.test(n)) return 'I';
+    if (/voltage source|^pv\b|^grid\b|^generator/.test(n)) return 'U';
+    if (/^motor/.test(n)) return 'M';
     return '';
   }
+  // Parts placed or inserted from now on put their labels on a side of the part no pin's wire leaves from (it.lp 2,
+  // render.js labelPlace); those of drawings made before keep theirs where they were drawn: right of a tall part,
+  // above a wide one. Copies keep it.
+  const LP = 2;
   function autoName(sym) {
-    const p = prefixFor(sym);
+    const p = sym && prefixFor(sym);
     if (!p) return '';
     let k = 1;
     const used = new Set(E.doc.items.filter(i => i.t === 'part').map(i => i.name));
@@ -338,16 +507,23 @@
       }
     }
     checkpoint();
-    const as = {};
-    for (const id of ex.syms) as[id] = adoptSymbol(id, (ex.symbols && ex.symbols[id]) || E.lib.byId[id]);
-    const ids = [];
-    for (const src of ex.items) {
-      const it = SE.clone(src);
+    // its items and symbols cleaned as a drawing file's are (the sheet they are built from may have come from GitHub);
+    // the sheet's own come through as they are
+    const src = {};
+    for (const id of ex.syms) { const s = (ex.symbols && ex.symbols[id]) || E.lib.byId[id]; if (s) src[id] = s; }
+    const as = {}, syms = M.cleanSymbols(SE.clone(src));
+    for (const id of ex.syms) as[id] = adoptSymbol(id, syms[id]);
+    const added = M.cleanItems(SE.clone(ex.items)).map(it => {
       it.id = SE.uid(it.t[0]);
-      if (it.t === 'part' && as[it.sym]) it.sym = as[it.sym];
+      if (it.t === 'part') { if (as[it.sym]) it.sym = as[it.sym]; it.lp = LP; }
       M.translate(it, o);
-      E.doc.items.push(it); ids.push(it.id);
-    }
+      return it;
+    });
+    // its parts as the sheet draws them, unnamed (names drawn on a circuit this dense would cover it); one named
+    // takes the next free number, as a pasted one does
+    renumber(added.filter(i => i.t === 'part' && i.name));
+    E.doc.items.push(...added);
+    const ids = added.map(i => i.id);
     if (E.tool !== 'select') setTool('select');
     changed('example'); select(ids);
     reveal([o[0] * G, o[1] * G, (o[0] + ex.w) * G, (o[1] + ex.h) * G]);
@@ -401,9 +577,20 @@
     const s = E.lib.byId[E.place.id];
     if (!s) return;
     useSymbol(s.id);
-    const it = { t: 'part', sym: s.id, x: at[0], y: at[1], r: E.place.r, m: E.place.m, name: autoName(s), value: '' };
+    const it = { t: 'part', sym: s.id, x: at[0], y: at[1], r: E.place.r, m: E.place.m, name: autoName(s), value: '', lp: LP };
     addItem(it, true);
     if (!shift) setTool('select');
+  }
+
+  // Enter with a symbol or a logo armed (from the keys too: a tile, the search): placed in the middle of the view, on
+  // the grid as a click puts it (a logo by its middle), and selected, so that the arrows move it on; then the Select
+  // tool, as after a click.
+  function placeInView() {
+    const r = svg.getBoundingClientRect();
+    const c = gridOf([E.view.x + r.width / 2 / E.view.s, E.view.y + r.height / 2 / E.view.s]);
+    if (!E.place.logo) { placePart(snap(c), false); return; }
+    const L = logoItem(E.place, c);
+    addItem(logoItem(E.place, snap([c[0] - L.w / 2, c[1] - L.h / 2], 0.25)));
   }
 
   function deleteSel() {
@@ -515,13 +702,15 @@
     try { localStorage.setItem('se:clip', JSON.stringify(E.clip)); } catch (e) { /* ok */ }
     if (cut) deleteSel();
   }
-  // Items from a clipboard into the drawing, moved by d, new and selected.
+  // Items from a clipboard into the drawing, moved by d, new and selected. The clipboard (in this browser's storage,
+  // where another window or a page may have put it) is cleaned as a drawing file is.
   function insertClip(clip, d) {
+    const items = M.cleanItems(SE.clone(clip.items)), syms = M.cleanSymbols(SE.clone(clip.symbols || {}));
+    if (!items.length) return;
     checkpoint();
     const as = {};
-    for (const [k, s] of Object.entries(clip.symbols || {})) as[k] = adoptSymbol(k, s);
-    const added = clip.items.map(src => {
-      const it = SE.clone(src);
+    for (const [k, s] of Object.entries(syms)) as[k] = adoptSymbol(k, s);
+    const added = items.map(it => {
       it.id = SE.uid(it.t[0]);
       if (it.t === 'part' && as[it.sym]) it.sym = as[it.sym];
       M.translate(it, d);
@@ -530,6 +719,13 @@
     renumber(added.filter(i => i.t === 'part'));
     E.doc.items.push(...added);
     changed('paste'); select(added.map(i => i.id));
+    // what was pasted in view (a new drawing opens on the page's corner, a copy keeps its place on the page): once the
+    // caller is done with it, as the menu's Paste here moves it to where the menu was opened
+    queueMicrotask(() => {
+      let b = null;
+      for (const it of added) if (E.doc.items.includes(it)) b = SE.union(b, itemBoxMm(it));
+      if (b) reveal(b);
+    });
   }
   // A part whose designator is taken gets the next free number: R_2 → R_3, M1 → M2, C_{12} → C_{13}.
   function renumber(parts) {
@@ -543,7 +739,7 @@
   function paste() {
     let clip = E.clip;
     try { const c = localStorage.getItem('se:clip'); if (c) clip = JSON.parse(c); } catch (e) { /* ok */ }
-    if (!clip || !clip.items.length) return;
+    if (!clip || !Array.isArray(clip.items) || !clip.items.length) return;
     E.pasteN = (E.pasteN || 0) + 1;
     insertClip(clip, [2 * E.pasteN, 2 * E.pasteN]);
   }
@@ -557,18 +753,50 @@
     svg.className.baseVal = svg.className.baseVal.replace(/\btool-\w+/g, '').trim() + ' tool-' + t;
     if (!E.grid) svg.classList.add('nogrid');
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
-    $('stHint').textContent = HINTS[t] || '';
+    svg.classList.remove('onpin');
+    E.hover = null;
+    hint();
     drawOverlay(); emit('tool', t);
   }
   E.setTool = setTool;
+  // The status bar's hint: short, for the tool, or with the Select tool for what is selected; its tooltip says it in
+  // full. [short, full]
   const HINTS = {
-    select: 'Click to select, drag to move. Drag from a pin to draw a wire. Double-click a text, a label or a part to edit it.',
-    wire: 'Click to start and to bend; click a pin or a wire to end. Esc or double-click ends here.',
-    arrow: 'Drag from the tail to the head (or click twice), then type its label.',
-    text: 'Click where the text starts and type; Enter ends it. _ for an index, ^ for an exponent: U_{in}, i_L.',
-    box: 'Drag a box.',
-    place: 'Click to place; R rotates, H and V mirror; Shift keeps placing; Esc stops.',
+    select: ['Drag from a pin to wire · double-click to edit',
+      'Drag a symbol in from the left, or click one there and then where it goes. Click to select, drag to move. Drag from a pin (its red dot) to draw a wire. Double-click a text, a label, a part or a wire to edit it or to give it a label (F2 or Enter edits the one selected).'],
+    wire: ['Click to bend · click a pin or a wire to end · Esc ends',
+      'Click to start the wire and to bend it; a click on a pin or a wire ends it. Esc or a double-click ends it where it is.'],
+    arrow: ['Drag from tail to head, then type its label', 'Drag from the tail to the head (or click twice), then type its label: _ for an index, ^ for an exponent (i_L, u_{CE}).'],
+    text: ['Click and type · _ subscript, ^ superscript, \\alpha',
+      'Click where the text starts and type; Enter ends it, Shift+Enter starts a new line. As in LaTeX: _ for an index, ^ for an exponent, \\alpha for α (U_{in}, i_L, x^2).'],
+    box: ['Drag a box', 'Drag from one corner of the box to the other; double-click it to type its text.'],
+    place: ['Click to place · R rotate · H, V mirror · Esc stops',
+      'Click to place (Enter: in the middle of the view); R or Ctrl+R rotates (Shift: the other way), H and V mirror; Shift+click keeps placing; Esc stops.'],
   };
+  const SEL_HINTS = {
+    part: ['R rotate · F2 edits · drag from a pin to wire',
+      'R or Ctrl+R rotates (Shift: the other way), H and V mirror, Ctrl+L locks. F2, Enter or a double-click edits its name (a double-click on its value line edits the value). Drag from a pin (its red dot) to draw a wire; drag a corner to size it.'],
+    shape: ['R rotate · H, V mirror · drag a corner to size', 'R or Ctrl+R rotates (Shift: the other way), H and V mirror; drag a corner to size it (Shift: in 1 % steps). Drag from a pin to draw a wire.'],
+    wire: ['Drag a segment to move it · double-click to add a label',
+      'Drag a segment\'s handle to move it, an end to move that end. Double-click the wire (or F2) to type a label beside it. Del deletes it.'],
+    text: ['F2 or double-click to edit · _ subscript, ^ superscript, \\alpha',
+      'F2 or a double-click edits it where it is: _ for an index, ^ for an exponent, \\alpha for α (U_{in}, i_L, x^2). Shift+Enter starts a new line.'],
+    arrow: ['Drag its ends · F2 or double-click to edit its label', 'Drag its ends to move them. F2 or a double-click edits its label: _ for an index, ^ for an exponent (i_L, u_{CE}).'],
+    box: ['Drag its corner to size it · F2 or double-click to edit its text', 'Drag its bottom right corner to size it. F2 or a double-click edits its text; Shift+Enter starts a new line.'],
+    image: ['Drag its corner to size it', 'Drag its bottom right corner to size it (Shift: any ratio).'],
+  };
+  function hint() {
+    const n = $('stHint');
+    if (!n) return;
+    const s = E.tool === 'select' ? E.selected() : [];
+    const h = s.length > 1 ? [`${s.length} selected · R rotate · H, V mirror · Ctrl+D duplicates`, `${s.length} items selected. R or Ctrl+R rotates them (Shift: the other way), H and V mirror, Ctrl+D duplicates, Ctrl+L locks, Del deletes; drag one to move them all.`]
+      : s.length === 1 ? SEL_HINTS[s[0].t] || HINTS.select : HINTS[E.tool] || ['', ''];
+    n.textContent = h[0];
+    // the tooltip after anything that copies the text into it on a change of the text (ui.js does)
+    n.title = h[1];
+    queueMicrotask(() => { if (n.textContent === h[0]) n.title = h[1]; });
+  }
+  on('sel', hint);
 
   // ------------------------------------------------------------ pointer
   function world(ev) {
@@ -623,6 +851,7 @@
   // the middle) wins when it is as good.
   function routeTo(W, c) {
     const last = W.pts[W.pts.length - 1];
+    W.blocked = [];
     if (SE.same(last, c)) return [];
     const prev = W.pts.length >= 2 ? W.pts[W.pts.length - 2] : null;
     const P0 = prev ? null : pinAt(last), P1 = pinAt(c);
@@ -637,11 +866,23 @@
     const hitR = B => B[0] <= reg[2] && B[2] >= reg[0] && B[1] <= reg[3] && B[3] >= reg[1];
     const inR = q => q[0] >= reg[0] && q[0] <= reg[2] && q[1] >= reg[1] && q[1] <= reg[3];
     const free = q => !SE.same(q, last) && !SE.same(q, c);
-    const pins = [], boxes = [], ends = [], corners = [], segs = [];
+    // (spans: between two pins of one item on one row or column, along its box's edge, the line a wire along it would
+    // draw over the item: an inductor's pins are on its box's edge, at the ends of the coil's base)
+    const pins = [], boxes = [], ends = [], corners = [], segs = [], spans = [];
     for (const it of E.doc.items) {
       if (M.pinned(it)) {
         if (it.t === 'part' || it.t === 'shape') { const B = M.bounds(E.doc, it); if (B && hitR(B)) boxes.push(B); }
-        for (const q of M.pinsOf(E.doc, it)) if (inR(q) && free(q)) pins.push(q);
+        const ps = M.pinsOf(E.doc, it), IB = M.bounds(E.doc, it);
+        for (const q of ps) if (inR(q) && free(q)) pins.push(q);
+        for (let i = 0; i < ps.length; i++) {
+          for (let j = i + 1; j < ps.length; j++) {
+            const u = ps[i], v = ps[j], h = Math.abs(u[1] - v[1]) < 1e-6;
+            if (h === (Math.abs(u[0] - v[0]) < 1e-6) || !hitR([Math.min(u[0], v[0]), Math.min(u[1], v[1]), Math.max(u[0], v[0]), Math.max(u[1], v[1])])) continue;
+            // (one through the body costs as the body does: only one on its box's edge, or outside it, is a span)
+            const c = h ? u[1] : u[0], lo = IB && (h ? IB[1] : IB[0]), hi = IB && (h ? IB[3] : IB[2]);
+            if (!IB || c <= lo + 1e-6 || c >= hi - 1e-6) spans.push([u, v]);
+          }
+        }
       } else if (it.t === 'wire' && it.pts.length >= 2) {
         const P = it.pts, n = P.length;
         P.forEach((q, i) => { if (inR(q) && free(q)) (i === 0 || i === n - 1 ? ends : corners).push(q); });
@@ -665,12 +906,23 @@
       if (axis(u, v) !== axis(p, q) || (Math.abs(u[1] - v[1]) < e && Math.abs(u[0] - v[0]) < e) || Math.abs(p[1 - k] - u[1 - k]) > e) return 0;
       return Math.max(0, Math.min(Math.max(p[k], q[k]), Math.max(u[k], v[k])) - Math.max(Math.min(p[k], q[k]), Math.min(u[k], v[k])));
     };
-    function costOf(P) {
+    // Both ends on one row or column: straight, whichever way the pins' leads go (a flat inductor's pin to the top pin
+    // of an upright capacitor level with it), when nothing is in the way, as the costs below tell it (no other pin,
+    // wire end or corner on it, not along another wire, through no part's body, not between two pins of one part) and
+    // it does not go back along the wire's last leg. Coming in along a lead would take a notch of three bends.
+    if (Math.abs(last[0] - c[0]) < e || Math.abs(last[1] - c[1]) < e) {
+      const back = prev && axis(prev, last) === axis(last, c) && (last[0] - prev[0]) * (c[0] - last[0]) + (last[1] - prev[1]) * (c[1] - last[1]) < 0;
+      const clear = !pins.some(o => on(o, last, c)) && !ends.some(o => on(o, last, c)) && !corners.some(o => on(o, last, c)) &&
+        !segs.some(([u, v]) => overlap(last, c, u, v) > e) && !boxes.some(B => inside(last, c, B) > e) &&
+        !spans.some(([u, v]) => overlap(last, c, u, v) > e);
+      if (clear && !back) return [c];
+    }
+    function costOf(P, noPins) {
       let k = 0, len = 0;
       for (let i = 0; i + 1 < P.length; i++) {
         const p = P[i], q = P[i + 1];
         len += Math.abs(q[0] - p[0]) + Math.abs(q[1] - p[1]);
-        for (const o of pins) if (on(o, p, q)) k += 1000;                         // over another pin: a short
+        if (!noPins) for (const o of pins) if (on(o, p, q)) k += 1000;            // over another pin: a short
         for (const o of ends) if (on(o, p, q)) k += 500;                          // over a wire's end: joined to it
         for (const o of corners) if (on(o, p, q)) k += (i > 0 && SE.same(o, p)) || (i + 2 < P.length && SE.same(o, q)) ? 500 : 50;
         for (const [u, v] of segs) {
@@ -678,6 +930,7 @@
           else if (i + 2 < P.length && M.onSegment(q, u, v)) k += 50;              // a corner on another wire
         }
         for (const B of boxes) { const l = inside(p, q, B); if (l > e) k += 30 + 5 * l; }   // through a body
+        for (const [u, v] of spans) { const l = overlap(p, q, u, v); if (l > e) k += 30 + 5 * l; }   // over one, between its pins
         if (i > 0) {
           const o = P[i - 1];
           if (axis(o, p) !== axis(p, q)) k += 2;                                   // a bend
@@ -716,11 +969,19 @@
     for (const x of xs) add([[x, last[1]], [x, c[1]], c]);
     for (const y of ys) add([[last[0], y], [c[0], y], c]);
     for (const x of xs) for (const y of ys) { add([[x, last[1]], [x, y], [c[0], y], c]); add([[last[0], y], [x, y], [x, c[1]], c]); }
-    let best = null, bk = Infinity;
-    for (let g = 0; g < groups.length; g++) {
-      if (bk < 2 * g) break;                                                       // no route with more bends can do better
-      for (const P of groups[g]) { const k = costOf(P); if (k < bk - 1e-9) { bk = k; best = P; } }
-    }
+    const pick = noPins => {
+      let best = null, bk = Infinity;
+      for (let g = 0; g < groups.length; g++) {
+        if (bk < 2 * g) break;                                                     // no route with more bends can do better
+        for (const P of groups[g]) { const k = costOf(P, noPins); if (k < bk - 1e-9) { bk = k; best = P; } }
+      }
+      return best;
+    };
+    const best = pick(false);
+    // the route it would take with no pin in the way: when that is another one, the pins on it are why it goes round
+    // (W.blocked: the preview lights them)
+    const plain = best && pick(true);
+    W.blocked = plain && plain !== best ? pins.filter(o => plain.some((p, i) => i && on(o, plain[i - 1], p))) : [];
     return best ? best.slice(1) : [c];
   }
   E.routeTo = routeTo;
@@ -755,8 +1016,23 @@
   // focus to the drawing (the press puts it there), and the keys typed right after the click with it.
   let pressing = false, onUp = null;
   const afterClick = fn => { if (pressing) onUp = fn; else fn(); };
+  // The second press of a double-click on a handle (a selected wire's segment, a part's corner): the first press drew
+  // the handle, the second one is on it, and the browser sends no dblclick once the handle is drawn anew: it is one here.
+  let lastPress = null, dblDone = false;
+  // A pin (or a wire's end or corner) in reach at g that is nearer than the corner of the part or Graphic whose
+  // sizing handle h is there: the pin wins, a press draws a wire from it (a small part's corners are next to its
+  // pins: a Resistor's one step away, an Inductor's on them). null: the handle's, or no handle of a corner.
+  function pinOverCorner(h, g) {
+    if (!h || !h.startsWith('ps:')) return null;
+    const hp = hotPoint(g);
+    if (!hp) return null;
+    const [, id, k] = h.split(':'), it = M.byId(E.doc, id), b = it && M.bounds(E.doc, it);
+    if (!b) return hp;
+    const c = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]][+k] || [Infinity, Infinity];
+    return Math.hypot(hp[0] - g[0], hp[1] - g[1]) <= Math.hypot(c[0] - g[0], c[1] - g[1]) ? hp : null;
+  }
   function down(ev) {
-    pressing = true; onUp = null;
+    pressing = true; onUp = null; dblDone = false;
     // What was clicked, read before the focus moves: leaving a field of the panel commits it, which redraws the
     // drawing and takes the clicked element out of it.
     const tg = ev.target;
@@ -774,6 +1050,8 @@
       return;
     }
     if (ev.button !== 0) return;
+    const second = !!lastPress && ev.timeStamp - lastPress.t < 500 && Math.hypot(ev.clientX - lastPress.x, ev.clientY - lastPress.y) < 6;
+    lastPress = second ? null : { t: ev.timeStamp, x: ev.clientX, y: ev.clientY };
     run = null;                                     // a press that selects, drags or draws ends the keys' run of moves
     svg.setPointerCapture(ev.pointerId);
     const sg = snap(g);
@@ -792,8 +1070,12 @@
       afterClick(() => editInPlace(null, p));
       return;
     }
-    // select tool
-    if (handle && M.byId(E.doc, handle.split(':')[1])) { startHandle(handle, g); return; }
+    // select tool: a handle (a wire's always; a corner's unless a pin is nearer: then a wire is drawn from it, below;
+    // Shift sizes in 1 % steps from a corner)
+    if (handle && M.byId(E.doc, handle.split(':')[1]) && (ev.shiftKey || !pinOverCorner(handle, g))) {
+      if (second) { dblDone = true; const at = { clientX: ev.clientX, clientY: ev.clientY }; afterClick(() => dbl(at)); return; }
+      startHandle(handle, g); return;
+    }
     const hot = hotPoint(g);
     if (hot && (!hit || Math.hypot(hot[0] - g[0], hot[1] - g[1]) < 0.35) && !ev.shiftKey) {
       E.drag = { type: 'pinWire', from: hot, start: g, hitId: hit && hit.id };
@@ -970,18 +1252,36 @@
     const mm = world(ev), g = gridOf(mm);
     E.cursor = E.tool === 'place' ? g : snap(g);
     const D = E.drag;
-    $('stPos').textContent = `x ${(g[0]).toFixed(1)}  y ${(g[1]).toFixed(1)} grid · ${mm[0].toFixed(1)}, ${mm[1].toFixed(1)} mm`;
+    const sp = $('stPos'), first = !sp.textContent;
+    sp.textContent = `x ${mm[0].toFixed(1)}\u2002y ${mm[1].toFixed(1)} mm`;
+    if (first) fitStatus();                             // shown from the pointer's first move on the drawing
     if (D && D.type === 'pan') {
       if (Math.hypot(ev.clientX - D.sx, ev.clientY - D.sy) > 4) D.moved = true;
       E.view.x = D.vx - (ev.clientX - D.sx) / E.view.s;
       E.view.y = D.vy - (ev.clientY - D.sy) / E.view.s;
       setView(); return;
     }
-    if (E.tool === 'wire' || E.tool === 'select') {
-      const hp = (E.tool === 'wire' || !D) ? hotPoint(g) : null;
-      E.hot = hp;
-      if (E.tool === 'wire' && hp) E.cursor = hp;
+    let onPin = false;
+    E.hover = null;
+    if (E.tool === 'wire') {
+      E.hot = hotPoint(g);
+      if (E.hot) E.cursor = E.hot;
+    } else if (E.tool === 'select' && !D) {
+      // what a press here would do (as down() decides): on a pin, a wire end or corner, and not on a handle or
+      // well inside an item's body, it draws a wire: that point is lit and the cursor is a crosshair. The part or
+      // Graphic under the pointer, or whose pin that is, shows its pins.
+      const tg = ev.target, hEl = tg && tg.closest && tg.closest('[data-h]');
+      // a corner's handle with a pin nearer: the pin's (pinOverCorner)
+      const onHandle = hEl && (ev.shiftKey || !pinOverCorner(hEl.getAttribute('data-h'), g));
+      const hitEl = !hEl && tg && tg.closest && tg.closest('#drawing [data-id]');
+      const hp = onHandle ? null : hotPoint(g);
+      onPin = !!hp && (!hitEl || Math.hypot(hp[0] - g[0], hp[1] - g[1]) < 0.35);
+      E.hot = onPin ? hp : null;
+      const under = hitEl && M.byId(E.doc, hitEl.getAttribute('data-id'));
+      const P = hp && pinAt(hp);
+      E.hover = (P && (onPin || !under) ? P.it.id : under && M.pinned(under) ? under.id : null);
     } else E.hot = null;
+    svg.classList.toggle('onpin', onPin);
     if (!D) { drawOverlay(); return; }
     if (D.type === 'band') { D.cur = mm; drawOverlay(); return; }
     if (D.type === 'newArrow') { D.cur = snap(g, 0.5); D.moved = D.moved || !SE.same(D.cur, D.a); drawOverlay(); return; }
@@ -1181,22 +1481,24 @@
   }
 
   // ------------------------------------------------------------ editing a text where it is drawn
-  // A double-click on a text, a box, an arrow or a part opens an edit box over its text, label or name. What is typed
-  // goes into the drawing as it is typed, so that it is saved and the properties show it, as one undo step: Enter or a
-  // click elsewhere ends it, Escape puts it back as it was. Shift+Enter starts a new line in a text or a box; a name
-  // and a label are one line. The Text tool opens one where it is clicked: what is typed there becomes a new text,
-  // nothing if nothing is.
+  // A double-click on a text, a box, an arrow or a part opens an edit box over its text, label, name or value (the
+  // line of a part's label that was clicked; on the part itself its name, or its value when its name is not shown).
+  // What is typed goes into the drawing as it is typed, so that it is saved and the properties show it, as one undo
+  // step: Enter or a click elsewhere ends it, Escape puts it back as it was. Shift+Enter starts a new line in a text
+  // or a box; a name, a value and a label are one line. The Text tool opens one where it is clicked, and a
+  // double-click on a wire one beside it: what is typed there becomes a new text, nothing if nothing is.
   const FIELD = { text: 'text', box: 'text', arrow: 'label', part: 'name' };
-  const ONE_LINE = { name: true, label: true };
+  const ONE_LINE = { name: true, value: true, label: true };
   let ip = null;                                     // the edit box that is open
   // The text as the drawing draws it, hidden while the edit box is over it
-  const hideRule = it => {
+  const hideRule = (it, key) => {
     const id = `[data-id="${CSS.escape(it.id)}"]`;
-    return (it.t === 'text' ? `#drawing text${id}` : it.t === 'part' ? `#drawing text${id}[data-part="label"]`
+    return (it.t === 'text' ? `#drawing text${id}` : it.t === 'part' ? `#drawing text${id}[data-part="label"] tspan[data-line="${key}"]`
       : it.t === 'arrow' ? `#drawing ${id} text[data-part="label"]` : `#drawing ${id} text`) + ' { visibility: hidden; }';
   };
-  // Where an item's text goes: its first baseline (mm), its anchor and font, as the drawing draws it.
-  function textPlace(it) {
+  // Where an item's text goes: its first baseline (mm), its anchor and font, as the drawing draws it; for a part, the
+  // line of its label that key (name or value) is on, the label drawn with that line shown.
+  function textPlace(it, key) {
     const R = SE.render, doc = E.doc;
     if (it.t === 'text') return { x: it.x * G, y: it.y * G, anchor: it.anchor || 'start', font: R.fontOf(doc, it) };
     if (it.t === 'box') {
@@ -1204,17 +1506,22 @@
       return { x: (it.x + it.w / 2) * G, y: (it.y + it.h / 2) * G - (n * lh) / 2 + font.size * 0.85, anchor: 'middle', font };
     }
     if (it.t === 'arrow') return R.arrowLabelPlace(doc, it);
-    // a part: where its name goes, the first line of its label (drawn here with a name, if it has none)
-    const m = R.partLabels(doc, Object.assign({}, it, { name: it.name || 'X', showName: true }), 'export')
-      .match(/<text x="([-\d.e]+)" y="([-\d.e]+)"[^>]*?text-anchor:(\w+)/);
-    return m ? { x: +m[1], y: +m[2], anchor: m[3], font: R.fontOf(doc, it) } : null;
+    // a part: where its name or value goes (drawn here with that line shown, 'X' if it has none yet)
+    const shown = Object.assign({}, it, key === 'value' ? { value: it.value || 'X', showValue: true } : { name: it.name || 'X', showName: true });
+    const m = R.partLabels(doc, shown, 'export').match(/<text x="([-\d.e]+)" y="([-\d.e]+)"[^>]*?text-anchor:(\w+)/);
+    if (!m) return null;
+    const font = R.fontOf(doc, it), below = key === 'value' && shown.name && shown.showName !== false ? 1 : 0;
+    return { x: +m[1], y: +m[2] + below * font.size * 1.25, anchor: m[3], font };
   }
-  // The edit box over an item's text (it), or for a new text at a point (at, grid). False if it has no text to edit.
-  function editInPlace(it, at) {
+  // The edit box over an item's text (it; field: a part's 'name' or 'value'), or for a new text at a point (at, grid;
+  // o: { anchor, italic } of the new text). False if it has no text to edit.
+  function editInPlace(it, at, o) {
     closeInPlace(true);
-    const key = it ? FIELD[it.t] : 'text';
+    const key = it ? (it.t === 'part' && (at === 'name' || at === 'value') ? at : FIELD[it.t]) : 'text';
+    if (it) at = null;
+    o = o || {};
     if (it && (!key || it.locked || !M.byId(E.doc, it.id))) return false;
-    const p = textPlace(it || { t: 'text', x: at[0], y: at[1] });
+    const p = textPlace(it || { t: 'text', x: at[0], y: at[1], anchor: o.anchor }, key);
     if (!p) return false;
     const ctm = svg.getScreenCTM();
     if (!ctm) return false;
@@ -1225,18 +1532,37 @@
     const n = document.createElement('textarea');
     n.className = 'inplace';
     n.spellcheck = false;
-    n.setAttribute('aria-label', it ? (key === 'name' ? 'Name' : key === 'label' ? 'Label' : 'Text') : 'New text');
-    n.value = it ? String(it[key] || '') : '';
+    n.setAttribute('aria-label', it ? ({ name: 'Name', value: 'Value', label: 'Label' }[key] || 'Text') : 'New text');
+    n.value = it ? String(it[key] || '').replace(/[\v\f]/g, ' ') : '';      // (drawn as a space: shown as one)
     n.rows = Math.max(1, n.value.split('\n').length);
     const shift = p.anchor === 'middle' ? 'translateX(-50%)' : p.anchor === 'end' ? 'translateX(-100%)' : '';
     Object.assign(n.style, { left: `${c.x - stage.left}px`, top: `${c.y - stage.top - px * 1.02}px`, fontSize: `${px}px`, fontFamily: p.font.css,
       textAlign: p.anchor === 'middle' ? 'center' : p.anchor === 'end' ? 'right' : 'left', transform: shift });
     svg.parentNode.appendChild(n);
+    // The box stays inside the drawing area, also as it grows with what is typed: off its right edge (over the
+    // properties) it moves left, off its left edge right, and below or above it in.
+    const x0 = c.x - stage.left, y0 = c.y - stage.top - px * 1.02;
+    const inside = () => {
+      n.style.left = `${x0}px`; n.style.top = `${y0}px`;
+      const r = n.getBoundingClientRect(), a = svg.getBoundingClientRect();
+      let dx = 0, dy = 0;
+      if (r.right > a.right - 4) dx = a.right - 4 - r.right;
+      if (r.left + dx < a.left + 4) dx = a.left + 4 - r.left;
+      if (r.bottom > a.bottom - 4) dy = a.bottom - 4 - r.bottom;
+      if (r.top + dy < a.top + 4) dy = a.top + 4 - r.top;
+      if (dx) n.style.left = `${x0 + dx}px`;
+      if (dy) n.style.top = `${y0 + dy}px`;
+    };
+    inside();
     const hide = document.createElement('style');
-    if (it) hide.textContent = hideRule(it);
+    if (it) hide.textContent = hideRule(it, key);
     document.head.appendChild(hide);
-    const s = ip = { id: it && it.id, key, at, n, hide, step: null, made: false };
+    const s = ip = { id: it && it.id, key, at, o, n, hide, step: null, made: false };
+    n.addEventListener('beforeinput', SE.spaceBreaks);
     n.addEventListener('input', () => {
+      // a vertical tab or form feed pasted (Word writes them) is drawn as a space: shown as one here too, not as a
+      // missing character's box (SE.spaceBreaks puts in a pasted one as a space; this takes one dropped)
+      if (/[\v\f]/.test(n.value)) { const a = n.selectionStart, b = n.selectionEnd; n.value = n.value.replace(/[\v\f]/g, ' '); n.setSelectionRange(a, b); }
       if (ONE_LINE[key] && /[\r\n]/.test(n.value)) {   // a name or a label is one line: lines pasted into it are joined
         const end = n.value.length - n.selectionEnd;
         n.value = n.value.replace(/[ \t]*[\r\n]+[ \t]*/g, ' ');
@@ -1245,6 +1571,7 @@
       }
       n.rows = Math.max(1, n.value.split('\n').length);
       typed(s);
+      inside();
     });
     n.addEventListener('keydown', ev => {
       if (ev.key === 'Enter' && (!ev.shiftKey || ONE_LINE[key]) && !ev.isComposing) { ev.preventDefault(); closeInPlace(true); svg.focus({ preventScroll: true }); }
@@ -1266,12 +1593,17 @@
     if (s.id ? !it || String(it[s.key] || '') === v : !v.trim()) return;
     if (!s.step) {
       const st = { redo: E.redoStack, dirty: E.dirty, sel: [...E.sel] };
-      st.out = checkpoint();
+      s.typing = true;                                 // its own step: the box stays open (checkpoint)
+      try { st.out = checkpoint(); } finally { s.typing = false; }
       s.step = st;
     }
-    if (it) it[s.key] = v;
-    else {
-      it = { t: 'text', id: SE.uid('t'), x: s.at[0], y: s.at[1], text: v, italic: false };
+    if (it) {
+      it[s.key] = v;
+      // a name or value that was not shown is, once something is typed into it
+      if (it.t === 'part' && v && it[s.key === 'name' ? 'showName' : 'showValue'] === false) it[s.key === 'name' ? 'showName' : 'showValue'] = true;
+    } else {
+      it = { t: 'text', id: SE.uid('t'), x: s.at[0], y: s.at[1], text: v, italic: !!s.o.italic };
+      if (s.o.anchor && s.o.anchor !== 'start') it.anchor = s.o.anchor;
       E.doc.items.push(it);
       s.id = it.id; s.made = true;
       s.hide.textContent = hideRule(it);
@@ -1314,15 +1646,112 @@
   E.closeInPlace = closeInPlace;
 
   function dbl(ev) {
+    if (ev.type === 'dblclick' && dblDone) { dblDone = false; return; }     // done at its second press
     if (E.tool === 'wire') { if (E.wire) finishWire(); return; }
     if (E.tool !== 'select') return;
     // the canvas holds the pointer (pointer capture), so the event's target is the canvas: look under the pointer
-    const hit = document.elementsFromPoint(ev.clientX, ev.clientY).map(n => n.closest && n.closest('#drawing [data-id]')).find(Boolean);
-    const it = hit && M.byId(E.doc, hit.getAttribute('data-id'));
+    const under = document.elementsFromPoint(ev.clientX, ev.clientY);
+    const hit = under.map(n => n.closest && n.closest('#drawing [data-id]')).find(Boolean);
+    // nothing under the pointer: inside a box (one without a fill takes the pointer on its outline only), where its
+    // text goes, its text is edited; the topmost box there that is not locked
+    const it = hit ? M.byId(E.doc, hit.getAttribute('data-id')) : boxAt(gridOf(world(ev)));
     if (!it || it.locked) return;
+    if (it.t === 'wire') { labelWire(it, gridOf(world(ev))); return; }
     select([it.id]);
-    if (!editInPlace(it)) emit(it.t === 'text' || it.t === 'box' ? 'editText' : 'editLabel');
+    const line = it.t === 'part' && under.map(n => n.closest && n.closest('#drawing tspan[data-line]')).find(Boolean);
+    if (!editInPlace(it, line ? line.getAttribute('data-line') : partField(it))) emit(it.t === 'text' || it.t === 'box' ? 'editText' : 'editLabel');
   }
+  // The topmost box, not locked, whose inside holds the point (grid)
+  function boxAt(g) {
+    for (let i = E.doc.items.length - 1; i >= 0; i--) {
+      const b = E.doc.items[i];
+      if (b.t === 'box' && !b.locked && g[0] > b.x && g[0] < b.x + b.w && g[1] > b.y && g[1] < b.y + b.h) return b;
+    }
+    return null;
+  }
+  // A part's field edited when the part itself is: its name, or its value when only that is shown
+  const partField = it => it.t !== 'part' ? null : it.showName === false && it.value && it.showValue !== false ? 'value' : 'name';
+  // A label for a wire, typed beside it where it was double-clicked (g, grid): above a horizontal segment, right of a
+  // vertical one; a new text, italic as a quantity is (U_{DC}, i_L), that stays where it is put.
+  function labelWire(w, g) {
+    let best = null;
+    for (let i = 1; i < w.pts.length; i++) {
+      const a = w.pts[i - 1], b = w.pts[i], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+      const t = L2 ? Math.max(0, Math.min(1, ((g[0] - a[0]) * dx + (g[1] - a[1]) * dy) / L2)) : 0;
+      const p = [a[0] + t * dx, a[1] + t * dy], d = Math.hypot(g[0] - p[0], g[1] - p[1]);
+      if (!best || d < best.d) best = { d, p, vertical: Math.abs(dy) > Math.abs(dx) };
+    }
+    if (!best) return;
+    const font = SE.render.fontOf(E.doc, { t: 'text' }), size = font.size / G;
+    const p = snap(best.p, 0.25);
+    if (best.vertical) editInPlace(null, [p[0] + 0.5, p[1] + size * 0.35], { anchor: 'start', italic: true });
+    // above: its indices clear the wire, as an arrow's label clears its shaft
+    else editInPlace(null, [p[0], +(p[1] - SE.render.textAbove(font, w.w || E.doc.lineWidth || SE.STYLE.stroke) / G).toFixed(3)], { anchor: 'middle', italic: true });
+  }
+  // Where F2 puts a wire's label (grid): the middle of the longest stretch of its segments that no junction, other
+  // wire's end, pin or crossing wire is on (in the middle of a wire a T to another one is often just there: the label
+  // would sit on that wire); else the middle of its longest segment.
+  function wireLabelAt(w) {
+    const stops = M.junctions(E.doc).map(j => j.p), across = [];
+    for (const it of E.doc.items) {
+      if (it.t === 'wire' && it !== w && it.pts.length >= 2) {
+        stops.push(it.pts[0], it.pts[it.pts.length - 1]);
+        for (let i = 1; i < it.pts.length; i++) across.push([it.pts[i - 1], it.pts[i]]);
+      } else if (M.pinned(it)) stops.push(...M.pinsOf(E.doc, it));
+    }
+    const within = (x, p, q) => x >= Math.min(p, q) - 1e-9 && x <= Math.max(p, q) + 1e-9;
+    let m = null, len = -1, best = null, blen = 0;
+    for (let i = 1; i < w.pts.length; i++) {
+      const a = w.pts[i - 1], b = w.pts[i], l = Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1]);
+      if (l > len) { len = l; m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }
+      if (!l) continue;
+      // where another wire crosses it at right angles (no junction there: a label on it would be cut by that wire)
+      const xs = [], hz = a[1] === b[1], vt = a[0] === b[0];
+      for (const [u, v] of across) {
+        if (hz && u[0] === v[0] && within(a[1], u[1], v[1]) && within(u[0], a[0], b[0])) xs.push([u[0], a[1]]);
+        else if (vt && u[1] === v[1] && within(a[0], u[0], v[0]) && within(u[1], a[1], b[1])) xs.push([a[0], u[1]]);
+      }
+      // the stops on it, as parts of the way from a to b: the stretches between them
+      const at = [0, 1];
+      for (const p of stops.concat(xs)) if (M.onSegment(p, a, b)) at.push((Math.abs(p[0] - a[0]) + Math.abs(p[1] - a[1])) / l);
+      at.sort((x, y) => x - y);
+      for (let k = 1; k < at.length; k++) {
+        const s = (at[k] - at[k - 1]) * l, t = (at[k] + at[k - 1]) / 2;
+        if (s > blen + 1e-9) { blen = s; best = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]; }
+      }
+    }
+    return best || m;
+  }
+  // F2 and Enter on the one item selected: as a double-click on it (a wire: a label beside it, wireLabelAt). Out of
+  // view, it comes into view first (the view pans, the zoom stays), so the edit box opens over its text.
+  function editSel() {
+    const s = E.selected();
+    if (s.length !== 1) return false;
+    const it = s[0];
+    if (it.t === 'wire') {
+      const m = wireLabelAt(it);
+      if (m) { panTo([m[0] * G - 3, m[1] * G - 3, m[0] * G + 3, m[1] * G + 3]); labelWire(it, m); }
+      return true;
+    }
+    const p = FIELD[it.t] ? textPlace(it, it.t === 'part' ? partField(it) : FIELD[it.t]) : null;
+    panTo(itemBoxMm(it) || (p && [p.x, p.y, p.x, p.y]), p && [p.x, p.y]);
+    if (!editInPlace(it, partField(it))) emit(it.t === 'text' || it.t === 'box' ? 'editText' : 'editLabel');
+    return true;
+  }
+  E.editSel = editSel;
+  // A box (mm) into view, 24 px inside its edges, by a pan to its middle; the zoom stays. In view already: nothing.
+  // A box larger than the view: the point at (mm; its text) in view instead.
+  function panTo(b, at) {
+    const r = svg.getBoundingClientRect();
+    if (!b || !r.width || !r.height) return;
+    const v = E.view, m = 24 / v.s, vw = r.width / v.s, vh = r.height / v.s;
+    if (at && (b[2] - b[0] > vw - 2 * m || b[3] - b[1] > vh - 2 * m)) b = [at[0], at[1], at[0], at[1]];
+    if (b[0] >= v.x + m && b[1] >= v.y + m && b[2] <= v.x + vw - m && b[3] <= v.y + vh - m) return;
+    v.x = (b[0] + b[2]) / 2 - vw / 2; v.y = (b[1] + b[3]) / 2 - vh / 2;
+    setView();
+  }
+  // The symbol search in the palette, its text selected (Ctrl+F, /)
+  function searchSymbols() { const n = $('search'); if (n) { n.focus(); n.select(); } }
 
   function wheel(ev) {
     ev.preventDefault();
@@ -1335,13 +1764,49 @@
 
   // ------------------------------------------------------------ keys
   const typing = ev => { const t = ev.target; return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable); };
+  // Keys that act on the drawing where the focus is: on the canvas or nowhere, not on a button or a palette tile
+  // (Enter there presses it).
+  const onDrawing = ev => !ev.target || ev.target === svg || ev.target === document.body || ev.target === document.documentElement;
   function key(ev) {
-    if (typing(ev) || document.querySelector('dialog[open]')) return;
     const k = ev.key, ctrl = ev.ctrlKey || ev.metaKey;
+    // Ctrl+R rotates and never reloads the window (Edge's reload would lose the undo history, the view and the
+    // selection), wherever the focus is
+    if (ctrl && (k === 'r' || k === 'R')) ev.preventDefault();
+    // Save, Save as, Open and Export from a text field too (a property, the edit box on the drawing, the search): what
+    // is being typed is kept first, as Enter keeps it, and then the command runs. Never Edge's own command (Save page
+    // as … would save the editor's page, not the drawing); with a dialog open, nothing.
+    const l0 = ctrl && !ev.altKey ? k.toLowerCase() : '';
+    const fileCmd = l0 === 's' ? (ev.shiftKey ? 'saveAs' : 'save') : l0 === 'o' ? 'open' : l0 === 'e' ? 'export' : '';
+    if (fileCmd && (typing(ev) || document.querySelector('dialog[open]'))) {
+      ev.preventDefault();
+      if (document.querySelector('dialog[open]')) return;
+      keepTyped(ev.target);
+      emit('cmd', fileCmd);
+      return;
+    }
+    // Ctrl+F and F1 from a text field too (the search says Ctrl+F, Help lists F1): the symbol search (in the search
+    // itself, its text selected) and Help, never Edge's find bar or its own help. The field left keeps what was typed
+    // (the panel takes it, the edit box on the drawing closes with it). In a dialog they are Edge's, as they were.
+    const find = l0 === 'f', help = k === 'F1' && !ctrl && !ev.altKey;
+    if ((find || help) && typing(ev) && !document.querySelector('dialog[open]')) {
+      ev.preventDefault();
+      if (find) searchSymbols(); else emit('cmd', 'help');
+      return;
+    }
+    if (typing(ev) || document.querySelector('dialog[open]')) return;
+    // In the palette (a group's heading, a tile) reached by the keys (Tab), the keys are its own: Space and Enter open
+    // and close a group, the arrows go along the tiles. None acts on the drawing there, out of sight: only the window's
+    // commands (save, open, export, new, undo, redo, select all, the search, help, the zoom); Esc gives the keys back
+    // to the drawing, the selection kept. A heading or tile the pointer clicked (or dragged from) leaves the keys to
+    // the drawing, as a button does: Space pans, R turns what was just placed.
+    if (ev.target && ev.target.closest && ev.target.closest('#palette') && SE.ui && SE.ui.byKeys && SE.ui.byKeys(ev.target)) {
+      if (k === 'Escape' && !ctrl && !ev.altKey) { ev.preventDefault(); svg.focus({ preventScroll: true }); return; }
+      if (!(ctrl ? /^[soenzyaf0=+-]$/i.test(k) : k === 'F1' || k === '?' || k === '/')) return;
+    }
     // While the pointer drags something, Escape cancels the drag and every other key waits for it to end, but for a
     // turn or mirror of what is being moved: it is done where it is, and the move goes on (turnSel).
     if (E.wireByDrag || (E.drag && E.drag.type !== 'pan' && E.drag.type !== 'newArrow')) {
-      if (E.drag && E.drag.type === 'move' && !ctrl && /^[rRhHvV]$/.test(k)) {
+      if (E.drag && E.drag.type === 'move' && (/^[rR]$/.test(k) || (!ctrl && /^[hHvV]$/.test(k)))) {
         ev.preventDefault();
         turnSel(/[rR]/.test(k) ? (ev.shiftKey ? -1 : 1) : k.toLowerCase());
         return;
@@ -1353,6 +1818,8 @@
     const cmd = name => { ev.preventDefault(); emit('cmd', name); };
     if (ctrl) {
       const l = k.toLowerCase();
+      if (l === 'r') { turnSel(ev.shiftKey ? -1 : 1); return; }
+      if (l === 'f') { ev.preventDefault(); searchSymbols(); return; }
       if (l === 'z' && ev.shiftKey) { ev.preventDefault(); redo(); return; }
       if (l === 'z') { ev.preventDefault(); undo(); return; }
       if (l === 'y') { ev.preventDefault(); redo(); return; }
@@ -1378,7 +1845,13 @@
         if (E.drag && E.drag.type === 'newArrow') { E.drag = null; drawOverlay(); return; }
         if (E.tool !== 'select') { setTool('select'); return; }
         select([]); return;
-      case 'Enter': if (E.wire) { finishWire(); return; } break;
+      case 'Enter':
+        if (E.wire) { finishWire(); return; }
+        if (onDrawing(ev) && !E.drag && E.tool === 'place' && E.place) { ev.preventDefault(); placeInView(); return; }
+        if (onDrawing(ev) && !E.drag && editSel()) ev.preventDefault();
+        return;
+      case 'F2': ev.preventDefault(); if (!E.wire && !E.drag) editSel(); return;
+      case '/': ev.preventDefault(); searchSymbols(); return;
       case 'Delete': case 'Backspace': ev.preventDefault(); deleteSel(); return;
       case 'r': case 'R': turnSel(ev.shiftKey ? -1 : 1); return;
       case 'h': case 'H': turnSel('h'); return;
@@ -1386,13 +1859,9 @@
       case 'w': case 'W': setTool('wire'); return;
       case 'a': case 'A': setTool('arrow'); return;
       case 'b': case 'B': setTool('box'); return;
-      case 't': case 'T': {
-        const s = E.selected();
-        if (s.length === 1) { ev.preventDefault(); if (!editInPlace(s[0])) emit(s[0].t === 'text' || s[0].t === 'box' ? 'editText' : 'editLabel'); return; }
-        setTool('text'); return;
-      }
+      case 't': case 'T': setTool('text'); return;      // always the tool (F2 and Enter edit what is selected)
       case '#': toggleGrid(); return;
-      case 'f': case 'F': fit(); return;
+      case 'f': case 'F': fit(ev.shiftKey ? 'page' : null); return;
       case 'F1': case '?': cmd('help'); return;
       case '+': case '=': zoomCenter(1.25); return;
       case '-': zoomCenter(0.8); return;
@@ -1400,10 +1869,30 @@
       case 'ArrowRight': ev.preventDefault(); E.nudge([1, 0]); return;
       case 'ArrowUp': ev.preventDefault(); E.nudge([0, -1]); return;
       case 'ArrowDown': ev.preventDefault(); E.nudge([0, 1]); return;
-      case ' ': E.space = true; ev.preventDefault(); return;
+      case ' ':
+        // a button the keys went to (Tab, F6) is pressed by Space, as any is (the zoom's % opens its menu); one the
+        // pointer left focused (a press released off it) keeps Space for panning. (:focus-visible cannot tell them
+        // apart: Edge sets it on any key press.)
+        if (ev.target && ev.target.tagName === 'BUTTON' && SE.ui && SE.ui.byKeys && SE.ui.byKeys(ev.target)) return;
+        E.space = true; ev.preventDefault(); return;
     }
   }
-  function zoomCenter(k) { const r = svg.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, k); }
+  // What a text field holds, kept: the edit box on the drawing closes with its text (as Enter), a property field takes
+  // its change (the panel takes it when the field is left; the keys go to the drawing, as Enter there does). The
+  // search keeps the keys.
+  function keepTyped(t) {
+    if (ip && t === ip.n) { closeInPlace(true); svg.focus({ preventScroll: true }); return; }
+    const props = $('props');
+    if (props && t && props.contains(t) && t.blur) { t.blur(); svg.focus({ preventScroll: true }); }
+  }
+  // F and Shift+F with the zoom menu open (it keeps the keys it gets to itself): as its Fit drawing and Whole page
+  function zoomMenuKey(ev) {
+    const m = $('menu');
+    if (!/^[fF]$/.test(ev.key) || ev.ctrlKey || ev.metaKey || ev.altKey || !isZoomMenu(m) || !m.contains(ev.target)) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const b = m.querySelector(`[data-m="${ev.shiftKey ? 'zoomPage' : 'zoomFit'}"]`);
+    if (b) b.click();
+  }
   function toggleGrid(v) {
     E.grid = typeof v === 'boolean' ? v : !E.grid;
     try { localStorage.setItem('se:grid', E.grid ? '1' : '0'); } catch (e) { /* ok */ }
@@ -1422,7 +1911,7 @@
     lastDefs = '';
     E.dirty = false;
     changed('load'); emit('dirty'); emit('sel'); emit('file');
-    requestAnimationFrame(fit);
+    requestAnimationFrame(startView);
   }
   E.load = load;
   // The drawing to save: only the symbols it uses.
@@ -1444,7 +1933,7 @@
     svg.addEventListener('dblclick', dbl);
     svg.addEventListener('wheel', wheel, { passive: false });
     svg.addEventListener('contextmenu', ev => ev.preventDefault());
-    svg.addEventListener('pointerleave', () => { E.hot = null; E.cursor = E.wire ? E.cursor : null; drawOverlay(); });
+    svg.addEventListener('pointerleave', () => { E.hot = null; E.hover = null; svg.classList.remove('onpin'); E.cursor = E.wire ? E.cursor : null; drawOverlay(); });
     window.addEventListener('keydown', key);
     window.addEventListener('keyup', ev => { if (ev.key === ' ') E.space = false; });
     window.addEventListener('resize', setView);
@@ -1455,6 +1944,8 @@
       if (ty.includes('text/x-symbol') || ty.includes('text/x-logo') || ty.includes('text/x-example') || ty.includes('Files')) { ev.preventDefault(); E.cursor = gridOf(world(ev)); }
     });
     svg.addEventListener('drop', ev => {
+      closeInPlace(true);                              // an edit box open: it ends here, its text kept (as a click does)
+      svg.focus({ preventScroll: true });              // the keys to the drawing, as a click on a tile gives them: R turns what was dropped
       const exId = ev.dataTransfer.getData('text/x-example');
       if (exId) {
         ev.preventDefault();
@@ -1464,7 +1955,10 @@
       const lg = ev.dataTransfer.getData('text/x-logo');
       if (lg) {
         ev.preventDefault();
-        const [logo, color] = lg.split('|');
+        // one of the editor's logos, in a colour (another page may have put anything there)
+        const [logo, c] = lg.split('|');
+        if (!SE.LOGOS || !Object.prototype.hasOwnProperty.call(SE.LOGOS, logo)) return;
+        const color = SE.schemes.safeColor(c) ? c : undefined;
         E.cursor = gridOf(world(ev));
         setTool('place', { logo, color });
         placePart(null, false);
@@ -1480,6 +1974,30 @@
     });
     try { E.grid = localStorage.getItem('se:grid') !== '0'; } catch (e) { /* ok */ }
     $('gridBtn').classList.toggle('on', E.grid);
+    // the status bar: the zoom control (its menu: fit, whole page, 100 %, 200 %, 400 %) and what is unconnected
+    const zin = $('zoomIn'), zout = $('zoomOut'), zm = $('stZoom'), free = $('stFree');
+    if (zin) zin.addEventListener('click', () => zoomCenter(1.25));
+    if (zout) zout.addEventListener('click', () => zoomCenter(0.8));
+    if (zm) {
+      // a second click on it closes its menu (the press closes every menu first: whether it was open is read before)
+      let wasOpen = false;
+      window.addEventListener('pointerdown', ev => { wasOpen = ev.target === zm && isZoomMenu($('menu')); }, true);
+      zm.addEventListener('click', () => { if (wasOpen) { wasOpen = false; return; } zoomMenu(); });
+      // it opens a menu, and says whether it is open (closed whenever the menu closes or holds another)
+      zm.setAttribute('aria-haspopup', 'menu');
+      zm.setAttribute('aria-expanded', 'false');
+      const m = $('menu');
+      if (m) new MutationObserver(() => {
+        if (isZoomMenu(m)) return;
+        zm.setAttribute('aria-expanded', 'false');
+        if (m.dataset.opener === 'stZoom') delete m.dataset.opener;     // (read by the menu's close before this runs)
+      }).observe(m, { attributes: true, attributeFilter: ['hidden'], childList: true });
+      window.addEventListener('keydown', zoomMenuKey, true);
+    }
+    if (free) free.addEventListener('click', showUnconnected);
+    // the status bar fitted again when its width or the library's chip changes (app.js writes that one)
+    if ($('status')) new ResizeObserver(fitStatus).observe($('status'));
+    if ($('libBtn')) new MutationObserver(fitStatus).observe($('libBtn'), { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     setTool('select');
     setView();
   };

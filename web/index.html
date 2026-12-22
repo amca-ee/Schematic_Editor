@@ -6,6 +6,7 @@
 <title>Schematic Editor</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/canvas.css">
 </head>
 <body>
 <header class="top">
@@ -15,44 +16,48 @@
     <button class="ver" id="ver" title="About and updates"></button>
   </div>
   <div class="group" role="toolbar" aria-label="File">
-    <button data-cmd="new" title="New drawing (Ctrl+Alt+N)">New</button>
-    <button data-cmd="open" title="Open a drawing or an exported SVG (Ctrl+O)">Open</button>
-    <button data-cmd="save" title="Save (Ctrl+S)">Save</button>
-    <button data-cmd="export" title="Export SVG or PNG (Ctrl+E)">Export</button>
+    <button data-cmd="new" title="New drawing (Ctrl+Alt+N)" aria-keyshortcuts="Control+Alt+N">New</button>
+    <button data-cmd="open" title="Open a drawing or an exported SVG (Ctrl+O)" aria-keyshortcuts="Control+O">Open</button>
+    <button data-cmd="save" title="Save (Ctrl+S)" aria-keyshortcuts="Control+S">Save</button>
+    <button data-cmd="export" title="Export SVG or PNG (Ctrl+E)" aria-keyshortcuts="Control+E">Export</button>
   </div>
   <div class="group" role="toolbar" aria-label="Edit">
-    <button data-cmd="undo" title="Undo (Ctrl+Z)" class="ico">↶</button>
-    <button data-cmd="redo" title="Redo (Ctrl+Y)" class="ico">↷</button>
+    <button data-cmd="undo" title="Undo (Ctrl+Z)" aria-label="Undo" aria-keyshortcuts="Control+Z" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7"/></svg></button>
+    <button data-cmd="redo" title="Redo (Ctrl+Y)" aria-label="Redo" aria-keyshortcuts="Control+Y Control+Shift+Z" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m10.5 3.5 3 3-3 3"/><path d="M13.5 6.5h-7a3.5 3.5 0 0 0 0 7H9"/></svg></button>
   </div>
   <div class="group tools" role="toolbar" aria-label="Tools">
-    <button data-tool="select" title="Select and move (Esc)">Select</button>
-    <button data-tool="wire" title="Wire (W)">Wire</button>
-    <button data-tool="arrow" title="Arrow (A)">Arrow</button>
-    <button data-tool="text" title="Text (T)">Text</button>
-    <button data-tool="box" title="Box (B)">Box</button>
+    <button data-tool="select" title="Select and move (Esc)" aria-keyshortcuts="Escape" aria-pressed="true">Select</button>
+    <button data-tool="wire" title="Wire (W)" aria-keyshortcuts="W" aria-pressed="false">Wire</button>
+    <button data-tool="arrow" title="Arrow (A)" aria-keyshortcuts="A" aria-pressed="false">Arrow</button>
+    <button data-tool="text" title="Text (T)" aria-keyshortcuts="T" aria-pressed="false">Text</button>
+    <button data-tool="box" title="Box (B)" aria-keyshortcuts="B" aria-pressed="false">Box</button>
     <button data-cmd="image" title="Insert a picture or a logo file (PNG, JPEG, SVG)">Image</button>
   </div>
+  <!-- the rest: on a narrow window it goes onto a second row as one piece (Settings and Help at its right end) -->
+  <div class="rest">
   <div class="group" role="toolbar" aria-label="Arrange">
-    <button data-cmd="rotateBack" title="Rotate 90° anticlockwise (Shift+R)" class="ico">⟲</button>
-    <button data-cmd="rotate" title="Rotate 90° clockwise (R)" class="ico">⟳</button>
-    <button data-cmd="mirrorH" title="Mirror horizontally (H)" class="ico">⇋</button>
-    <button data-cmd="mirrorV" title="Mirror vertically (V)" class="ico">⇵</button>
-    <button data-cmd="lock" title="Lock the selection: it can no longer be clicked, moved or deleted (Ctrl+L). Ctrl+Shift+L or a right click unlocks." class="ico"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="3" y="7" width="10" height="7.5" rx="1.2" fill="currentColor"/><path d="M5.3 7V5a2.7 2.7 0 0 1 5.4 0v2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
-    <button data-cmd="delete" title="Delete (Del)" class="ico">✕</button>
+    <button data-cmd="rotateBack" title="Rotate 90° anticlockwise (Shift+R or Shift+Ctrl+R)" aria-label="Rotate anticlockwise" aria-keyshortcuts="Shift+R Control+Shift+R" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.46 4.96A5 5 0 1 0 8 3.5"/><path d="M10 1.5 8 3.5l2 2"/></svg></button>
+    <button data-cmd="rotate" title="Rotate 90° clockwise (R or Ctrl+R)" aria-label="Rotate clockwise" aria-keyshortcuts="R Control+R" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.54 4.96A5 5 0 1 1 8 3.5"/><path d="m6 1.5 2 2-2 2"/></svg></button>
+    <button data-cmd="mirrorH" title="Mirror left–right (H)" aria-label="Mirror left–right" aria-keyshortcuts="H" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5v13" stroke-dasharray="1.4 1.8"/><path d="M5.5 4 1.5 12h4z"/><path d="M10.5 4l4 8h-4z" fill="currentColor"/></svg></button>
+    <button data-cmd="mirrorV" title="Mirror top–bottom (V)" aria-label="Mirror top–bottom" aria-keyshortcuts="V" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8h13" stroke-dasharray="1.4 1.8"/><path d="M4 5.5 12 1.5v4z"/><path d="M4 10.5l8 4v-4z" fill="currentColor"/></svg></button>
+    <button data-cmd="lock" title="Lock the selection: it can no longer be clicked, moved or deleted (Ctrl+L). Ctrl+Shift+L or a right click unlocks." aria-label="Lock" aria-keyshortcuts="Control+L" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3" y="7" width="10" height="7.5" rx="1.2" fill="currentColor"/><path d="M5.3 7V5a2.7 2.7 0 0 1 5.4 0v2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+  </div>
+  <div class="group" role="toolbar" aria-label="Delete">
+    <button data-cmd="delete" title="Delete (Del)" aria-label="Delete" aria-keyshortcuts="Delete" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11"/><path d="M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5"/><path d="m4 4.5.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6"/><path d="M6.8 7v4.5M9.2 7v4.5"/></svg></button>
   </div>
   <div class="group" role="toolbar" aria-label="View">
-    <button data-cmd="grid" id="gridBtn" title="Show the grid (#)">Grid</button>
-    <button data-cmd="fit" title="Zoom to the drawing (F)">Fit</button>
+    <button data-cmd="grid" id="gridBtn" title="Show the grid (#)" aria-keyshortcuts="#" aria-pressed="true">Grid</button>
+    <button data-cmd="fit" title="Zoom to the drawing (F) · whole page (Shift+F)" aria-keyshortcuts="F">Fit</button>
   </div>
   <div class="spacer"></div>
-  <button class="lib" id="libBtn" title="Symbol library"></button>
-  <button data-cmd="settings" title="Settings">Settings</button>
-  <button data-cmd="help" title="Keys and tips (F1)">Help</button>
+  <button data-cmd="settings" title="Settings" aria-label="Settings" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12.56 6.21L14.54 7.13L14.54 8.87L12.56 9.79L12.49 9.96L13.24 12.01L12.01 13.24L9.96 12.49L9.79 12.56L8.87 14.54L7.13 14.54L6.21 12.56L6.04 12.49L3.99 13.24L2.76 12.01L3.51 9.96L3.44 9.79L1.46 8.87L1.46 7.13L3.44 6.21L3.51 6.04L2.76 3.99L3.99 2.76L6.04 3.51L6.21 3.44L7.13 1.46L8.87 1.46L9.79 3.44L9.96 3.51L12.01 2.76L13.24 3.99L12.49 6.04Z"/><circle cx="8" cy="8" r="2.1"/></svg></button>
+  <button data-cmd="help" title="Keys and tips (F1)" aria-label="Keys and tips" aria-keyshortcuts="F1" class="ico"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.3"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.4"/><circle cx="8" cy="11.4" r=".5" fill="currentColor"/></svg></button>
+  </div>
 </header>
 <div id="banner" hidden></div>
 <div class="main">
   <aside id="palette" aria-label="Symbols">
-    <input id="search" type="search" placeholder="Search symbols" aria-label="Search symbols">
+    <input id="search" type="search" placeholder="Search symbols (Ctrl+F)" aria-label="Search symbols" aria-keyshortcuts="Control+F">
     <div id="groups"></div>
   </aside>
   <section id="stage">
@@ -61,6 +66,7 @@
         <pattern id="gridMinor" patternUnits="userSpaceOnUse"><circle id="gridDot" class="griddot"/></pattern>
         <pattern id="gridMajor" patternUnits="userSpaceOnUse"><circle id="gridDot5" class="griddot5"/></pattern>
         <g id="symdefs"></g>
+        <clipPath id="pageClip"><use href="#page"/></clipPath>
       </defs>
       <rect id="pageShadow" class="pageShadow"/>
       <rect id="page" class="page"/>
@@ -71,7 +77,15 @@
       </g>
       <g id="overlay"></g>
     </svg>
-    <div id="status"><span id="stPos"></span><span id="stSize"></span><span id="stHint"></span><span id="stZoom"></span></div>
+    <div id="status">
+      <span id="stHint"></span>
+      <span id="stPos"></span>
+      <span id="stSize"></span>
+      <button type="button" id="stFree" class="stfree" hidden></button>
+      <span class="zoom" role="group" aria-label="Zoom"><button type="button" id="zoomOut" class="ico" title="Zoom out (−)" aria-label="Zoom out">−</button><button type="button" id="stZoom" title="Zoom: fit, whole page, 100 %, 200 %, 400 %"></button><button type="button" id="zoomIn" class="ico" title="Zoom in (+)" aria-label="Zoom in">+</button></span>
+      <button type="button" class="lib" id="libBtn" title="Symbol library"></button>
+    </div>
+    <div id="emptyHint" hidden><p>Drag a symbol onto the page, or start from <button type="button" class="link" data-act="examples">an example</button></p></div>
   </section>
   <aside id="props" aria-label="Properties"></aside>
 </div>

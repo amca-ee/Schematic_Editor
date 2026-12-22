@@ -1,0 +1,53 @@
+/* The drawing area: pins, handles, unconnected ends, the edit box and the zoom control (see app.css for the rest). */
+
+/* the edit box over a text stays inside the drawing area: never over the properties or off the left edge */
+#stage { overflow: hidden; }
+textarea.inplace { max-width: calc(100% - 8px); }
+
+/* pins: the marks of the part under the pointer (and of the selected one, and of all while wiring); the one a press
+   would draw a wire from, lit, with a crosshair over it */
+#overlay .pinmark { fill: #ffffff; stroke: var(--pin); }      /* white inside: seen on a wire too */
+#overlay .pinhot { fill: var(--pin); stroke: var(--pin); opacity: .6; }
+#canvas.onpin, #canvas.onpin * { cursor: crosshair !important; }
+
+/* handles: drawn 6 to 8 px, they take the pointer in an invisible circle of 16 px under them, inside it only (no
+   stroke: the overlay's 1 mm line would reach further the closer the zoom) */
+#overlay .hhit { fill: transparent; stroke: none; stroke-width: 0; pointer-events: fill; }
+#overlay [data-h] > * { cursor: inherit; }     /* the handle's own cursor, set on its group (resize, move) */
+
+/* connected to nothing: a wire end, a pin of a part or a Graphic (open red rings, never exported) */
+#overlay .loose { fill: none; stroke: var(--pin); }
+#overlay .loose.open { stroke: var(--muted); }       /* a wire end out in the open: an outside connection */
+
+/* the status bar: what is unconnected (a click selects it), and the zoom control (− 200 % +, a click on the
+   percentage opens its menu) */
+#status .stfree { height: 20px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--pin) 55%, transparent); border-radius: 10px;
+  background: color-mix(in srgb, var(--pin) 10%, var(--panel)); color: var(--pin); font: inherit; font-weight: 600; line-height: 18px; }
+#status .stfree:hover:not(:disabled) { background: color-mix(in srgb, var(--pin) 18%, var(--panel)); }
+#status .stfree::before { content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 5px 1px 0; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: middle; box-sizing: border-box; }
+#status .zoom { display: inline-flex; align-items: center; gap: 0; }
+#status .zoom button { height: 20px; min-width: 0; padding: 0 5px; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--muted); font: inherit; line-height: 18px; }
+#status .zoom button.ico { width: 20px; padding: 0; font-size: 14px; }
+#status .zoom button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+#status #stZoom { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* The status bar fits its width, nothing cut off: the hint first, taking what room is left and ending in … (its
+   tooltip has it all). While the hint has too little room, the read-outs leave out their less useful parts in turn
+   (editor.js fitStatus sets fit1 … fit4): the library's date, the library's version (its name, and its dot when it
+   has news, stay), the drawing's size (what is locked stays), the pointer's place. */
+#status { gap: 12px; }
+#status > #stHint { min-width: 48px; }
+#stPos { min-width: 112px; }
+#status.fit1 .lib .date { display: none; }
+#status.fit2 .lib { font-size: 0; }
+#status.fit2 .lib::after { content: 'Symbols' / ''; font-size: 11.5px; }
+#status.fit3 #stSize .dim, #status.fit3 #stSize .sep { display: none; }
+#status.fit3 #stSize:not(:has(.lk)) { display: none; }
+#status.fit4 #stPos { display: none; }
+
+/* the Export dialog: the choices of a row in the column of the fields, wrapped there; the areas one under another */
+dialog .row .opts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; flex: 1; min-width: 0; }
+dialog .row .opts .chk { margin: 2px 0; }
+dialog .row .opts.col { flex-direction: column; align-items: flex-start; gap: 2px; }
+dialog .row:has(> .opts.col) { align-items: flex-start; }
+dialog .chk:has(input:disabled) { color: var(--muted); }

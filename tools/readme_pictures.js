@@ -120,7 +120,7 @@ const DPI = 200;            // the examples: 600 to 800 pixels across
     const parts = all.map(i => M.byId(E.doc, i)).filter(it => it.t === 'part');
     const xs = parts.map(p => p.x).sort((a, b) => a - b), mid = xs[Math.floor(xs.length / 2)];
     const right = parts.filter(p => p.x > mid).map(p => p.id);
-    E.changed('page'); E.fit();
+    E.changed('page'); E.fit('page');                     // the whole page: room for the moved side too
     if (!right.length) return 0;
     E.select(right); E.nudge(d); E.select([]);
     return right.length;

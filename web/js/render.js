@@ -9,15 +9,23 @@
     const size = (it && it.fs) || (doc.font && doc.font.size) || SE.STYLE.font;
     return { fam, size, css: SE.schemes.fontCss(fam) };
   }
-  const col = (doc, c, d) => SE.schemes.color(doc, c, d);
+  // A colour as it is written into a style: one that is no colour (a drawing's are cleaned when it comes in, and
+  // schemes.color gives none) is drawn black, as a quote in it would end the attribute.
+  const safeCol = c => c == null || SE.schemes.safeColor(c) ? c : '#000000';
+  const col = (doc, c, d) => safeCol(SE.schemes.color(doc, c, d));
+  // An item's id where it is written (cleaned when the drawing comes in, escaped here too)
+  const dataId = it => ` data-id="${esc(it.id)}"`;
+  const ANCHOR = new Set(['start', 'middle', 'end']);
 
   // Lines of text with indices; x, y: the first baseline (mm).
   function textBlock(doc, lines, x, y, anchor, font, fill, extra) {
     const lh = font.size * 1.25;
-    let s = `<text x="${f(x)}" y="${f(y)}" style="font-size:${f(font.size)}px;font-family:${esc(font.css)};fill:${fill};text-anchor:${anchor}"${extra || ''}>`;
+    if (!ANCHOR.has(anchor)) anchor = 'start';
+    let s = `<text x="${f(x)}" y="${f(y)}" style="font-size:${f(font.size)}px;font-family:${esc(font.css)};fill:${safeCol(fill)};text-anchor:${anchor}"${extra || ''}>`;
     lines.forEach((ln, i) => {
       const body = SE.text.tspans(ln.t, { italic: ln.italic, size: font.size }) || '&#8203;';
-      s += i === 0 ? `<tspan x="${f(x)}">${body}</tspan>` : `<tspan x="${f(x)}" dy="${f(lh)}">${body}</tspan>`;
+      const k = ln.k ? ` data-line="${ln.k}"` : '';           // the editor's: which field the line shows
+      s += i === 0 ? `<tspan x="${f(x)}"${k}>${body}</tspan>` : `<tspan x="${f(x)}" dy="${f(lh)}"${k}>${body}</tspan>`;
     });
     return s + '</text>';
   }
@@ -39,7 +47,15 @@
   function symbolMarkup(doc, sym, color, k) {
     let m = scaleStrokes(sym.markup, k || 1);
     if (color) m = SE.recolor(m, color);
-    if (doc.symbolFont) m = m.replace(/font-family:[^;"]+/g, 'font-family:' + SE.schemes.fontCss(doc.symbolFont).replace(/"/g, ''));
+    // The drawing's font for text in symbols, in each tag's style attribute only: a symbol's text may say
+    // 'font-family:' too, and rewritten there it would take the end tags after it with it (checked markup has no '<'
+    // or '>' in a value, nor '"' in one: a tag and its attributes are found as written). The value ends at its ';',
+    // also one written by number (&#59; &#x3b;): the declarations after it stay.
+    if (doc.symbolFont) {
+      const ff = 'font-family:' + esc(SE.schemes.fontCss(doc.symbolFont).replace(/"/g, ''));
+      m = m.replace(/<[A-Za-z][^<>]*>/g, tag => tag.replace(/([\w:.-]+)="([^"]*)"/g, (a, name, v) =>
+        name === 'style' ? `style="${v.replace(/font-family:(?:[^;&"]|&(?!#0*59;|#[xX]0*3[bB];)(?:quot|apos|amp|lt|gt|#x?[0-9a-fA-F]+);)+/g, () => ff)}"` : a));
+    }
     return m;
   }
   function defKey(doc, it) {
@@ -51,12 +67,42 @@
     for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
     return 'sd' + (h >>> 0).toString(36);
   }
+  // A symbol is drawn once for every part of it (a <use> each in the editor, a copy each in an export). The editor's
+  // own symbols are at most about 6 KB, so even a drawing of thousands of parts stays far below the budget. A drawing
+  // file can bring a symbol of thousands of elements, or one long one, placed by thousands of parts: that would take
+  // seconds at every redraw, and at every start from the backup. Past the budget, counted in the drawing's order, the
+  // rest of the parts are drawn as the missing box (and left out of an export).
+  const PART_BUDGET = 8e6;
+  const WEIGHT = new WeakMap();
+  function weight(sym) {
+    let w = WEIGHT.get(sym);
+    if (!w || w.m !== sym.markup) {
+      const m = String(sym.markup || '');
+      w = { m: sym.markup, n: m.length + 32 * (m.split('<').length - 1) };   // its text, and each element's own cost
+      WEIGHT.set(sym, w);
+    }
+    return w.n;
+  }
+  // The ids of the parts past the budget, or null (all of them drawn)
+  function overBudget(doc) {
+    let total = 0, out = null;
+    for (const it of doc.items) {
+      const sym = it.t === 'part' && doc.symbols[it.sym];
+      if (!sym) continue;
+      total += weight(sym);
+      if (total > PART_BUDGET) (out || (out = new Set())).add(it.id);
+    }
+    return out;
+  }
+  let heavy = null;          // overBudget() for the drawing being drawn (items() and defs() set it)
+
   // Editor: one <symbol> per symbol, colour and font in use.
   function defs(doc) {
     const seen = new Set();
     let s = '';
+    heavy = overBudget(doc);
     for (const it of doc.items) {
-      if (it.t !== 'part' || !doc.symbols[it.sym]) continue;
+      if (it.t !== 'part' || !doc.symbols[it.sym] || (heavy && heavy.has(it.id))) continue;
       const k = defKey(doc, it);
       if (seen.has(k)) continue;
       seen.add(k);
@@ -65,44 +111,73 @@
     return s;
   }
 
-  // Where a part's labels go: right of a tall part, above a wide one; it.lo moves them (grid units).
+  // How far above a line of width w (mm) the baseline of a text over it goes, so that what hangs below the baseline
+  // clears the line by 0.4 mm: an index (shifted 0.2 em down; its digits sit there) or a descender (g, p, µ) reach
+  // 0.21 of the size below it in Edge's sans-serif (measured).
+  const textAbove = (font, w) => w / 2 + 0.21 * font.size + 0.4;
+  // The sides of a part's box its pins' wires leave from (left, right, above, below), as the part is turned and
+  // mirrored; worked out once per symbol.
+  const LEADS = new WeakMap();
+  function pinSides(doc, it, sym) {
+    let out = LEADS.get(sym);
+    if (!out) { out = SE.model.pinOut(doc, { t: 'part', sym: it.sym, x: 0, y: 0, r: 0, m: false }); LEADS.set(sym, out); }
+    const sides = new Set();
+    for (const d of out) {
+      if (!d) continue;
+      const q = SE.xform(d, it.r || 0, it.m);
+      sides.add(Math.abs(q[0]) >= Math.abs(q[1]) ? (q[0] < 0 ? 'left' : 'right') : (q[1] < 0 ? 'above' : 'below'));
+    }
+    return sides;
+  }
+  // Where a part's labels go. A part placed or inserted since labels found their side (it.lp 2): on the first side of
+  // its box no pin leaves from; for a tall part right, left, below, above (a turned MOSFET, its pins left, right and
+  // top, has them below), for a wide one above, below, right, left. One of a drawing made before (no lp) keeps its
+  // labels where they were drawn: right of a tall part, above a wide one (a label dragged from there, it.lo, stays
+  // where it was put). it.lo moves them (grid units).
   function labelPlace(doc, it) {
     const sym = doc.symbols[it.sym];
     const b = sym ? SE.partBox(sym.box, it) : [-1, -1, 1, 1];
     const xb = [b[0] + it.x, b[1] + it.y, b[2] + it.x, b[3] + it.y];
     const tall = (xb[3] - xb[1]) >= (xb[2] - xb[0]);
-    return { tall, xb };
+    if (!(it.lp >= 2)) return { tall, xb, side: tall ? 'right' : 'above' };
+    const order = tall ? ['right', 'left', 'below', 'above'] : ['above', 'below', 'right', 'left'];
+    const used = sym && sym.pins && sym.pins.length ? pinSides(doc, it, sym) : new Set();
+    return { tall, xb, side: order.find(s => !used.has(s)) || order[0] };
   }
   function partLabels(doc, it, mode) {
-    const lines = [];
-    if (it.name && it.showName !== false) lines.push({ t: it.name, italic: it.nameItalic !== false });
-    if (it.value && it.showValue !== false) lines.push({ t: it.value, italic: false });
+    const lines = [], ed = mode === 'editor';
+    if (it.name && it.showName !== false) lines.push({ t: it.name, italic: it.nameItalic !== false, k: ed ? 'name' : '' });
+    if (it.value && it.showValue !== false) lines.push({ t: it.value, italic: false, k: ed ? 'value' : '' });
     if (!lines.length) return '';
     const font = fontOf(doc, it);
     const lh = font.size * 1.25;
-    const { tall, xb } = labelPlace(doc, it);
+    const { xb, side } = labelPlace(doc, it);
     const lo = it.lo || [0, 0];
+    const lw = it.sw || doc.symbolLineWidth || SE.STYLE.stroke;           // the symbol's lines, out of its box by half
     let x, y, anchor;
-    if (tall) {
-      x = (xb[2] + 0.5) * G; anchor = 'start';
+    if (side === 'right' || side === 'left') {
+      x = (side === 'right' ? xb[2] + 0.5 : xb[0] - 0.5) * G; anchor = side === 'right' ? 'start' : 'end';
       y = ((xb[1] + xb[3]) / 2) * G - (lines.length * lh) / 2 + font.size * 0.85;
+    } else if (side === 'above') {
+      x = ((xb[0] + xb[2]) / 2) * G; anchor = 'middle';
+      y = xb[1] * G - textAbove(font, lw) - (lines.length - 1) * lh;     // the last line's indices clear the symbol
     } else {
       x = ((xb[0] + xb[2]) / 2) * G; anchor = 'middle';
-      y = (xb[1] - 0.45) * G - (lines.length - 1) * lh;
+      y = xb[3] * G + lw / 2 + 0.5 + font.size * 0.72;                   // its capitals 0.5 mm under the symbol
     }
     x += lo[0] * G; y += lo[1] * G;
     const fill = col(doc, it.labelColor, '@line');
-    const extra = mode === 'editor' ? ` data-id="${it.id}" data-part="label" class="lbl"` : '';
+    const extra = mode === 'editor' ? `${dataId(it)} data-part="label" class="lbl"` : '';
     return textBlock(doc, lines, x, y, anchor, font, fill, extra);
   }
   function part(doc, it, mode) {
-    const sym = doc.symbols[it.sym];
-    if (!sym) return mode === 'editor' ? `<g data-id="${it.id}" class="it missing" transform="${SE.partTransform(it)}"><rect x="-2" y="-2" width="4" height="4" fill="none" stroke="#e01b24" stroke-width="0.3"/><text y="0.8" text-anchor="middle" style="font-size:2px;fill:#e01b24">?</text></g>` : '';
+    const sym = !(heavy && heavy.has(it.id)) && doc.symbols[it.sym];
+    if (!sym) return mode === 'editor' ? `<g${dataId(it)} class="it missing" transform="${SE.partTransform(it)}"><rect x="-2" y="-2" width="4" height="4" fill="none" stroke="#e01b24" stroke-width="0.3"/><text y="0.8" text-anchor="middle" style="font-size:2px;fill:#e01b24">?</text></g>` : '';
     const tr = SE.partTransform(it);
     let s;
     if (mode === 'editor') {
       const b = sym.box;
-      s = `<g data-id="${it.id}" class="it part" transform="${tr}"><rect class="hit" x="${f(b[0] * G)}" y="${f(b[1] * G)}" width="${f((b[2] - b[0]) * G)}" height="${f((b[3] - b[1]) * G)}"/><use href="#${defId(defKey(doc, it))}"/></g>`;
+      s = `<g${dataId(it)} class="it part" transform="${tr}"><rect class="hit" x="${f(b[0] * G)}" y="${f(b[1] * G)}" width="${f((b[2] - b[0]) * G)}" height="${f((b[3] - b[1]) * G)}"/><use href="#${defId(defKey(doc, it))}"/></g>`;
     } else {
       s = `<g transform="${tr}">${symbolMarkup(doc, sym, it.color ? col(doc, it.color) : '', strokeK(doc, it))}</g>`;
     }
@@ -118,7 +193,7 @@
     const w = it.w || doc.lineWidth || SE.STYLE.stroke;
     const path = `<path d="${d}" style="fill:none;stroke:${c};stroke-width:${f(w)};stroke-linecap:round;stroke-linejoin:round${dashOf(doc, it)}"/>`;
     if (mode !== 'editor') return path;
-    return `<g data-id="${it.id}" class="it wire"><path class="hit" d="${d}"/>${path}</g>`;
+    return `<g${dataId(it)} class="it wire"><path class="hit" d="${d}"/>${path}</g>`;
   }
   // Arrowhead as in the examples (Inkscape's TriangleInM marker at 0.265 mm): 0.92 mm long, 1.06 mm wide.
   function head(tip, dir, c, w) {
@@ -156,7 +231,9 @@
     const lo = it.lo || [0, 0];
     const side = it.side || arrowSide(doc, it, vertical);
     if (vertical) return { x: (mid[0] + 0.6 * side + lo[0]) * G, y: mid[1] * G + font.size * 0.35 + lo[1] * G, anchor: side > 0 ? 'start' : 'end', font };
-    return { x: (mid[0] + lo[0]) * G, y: (mid[1] + lo[1]) * G + (side < 0 ? -0.6 * G : 0.6 * G + font.size * 0.75), anchor: 'middle', font };
+    // above: its indices clear the shaft (i_L)
+    const w = it.w || doc.lineWidth || SE.STYLE.stroke;
+    return { x: (mid[0] + lo[0]) * G, y: (mid[1] + lo[1]) * G + (side < 0 ? -textAbove(font, w) : 0.6 * G + font.size * 0.75), anchor: 'middle', font };
   }
   function arrow(doc, it, mode) {
     const a = [it.a[0] * G, it.a[1] * G], b = [it.b[0] * G, it.b[1] * G];
@@ -170,11 +247,11 @@
     let s = `<path d="M${f(a[0])},${f(a[1])} L${f(end[0])},${f(end[1])}" style="fill:none;stroke:${c};stroke-width:${f(w)};stroke-linecap:round${dashOf(doc, it)}"/>` + head(b, dir, c, w);
     if (it.label) {
       const lp = arrowLabelPlace(doc, it);
-      const extra = mode === 'editor' ? ` data-id="${it.id}" data-part="label" class="lbl"` : '';
+      const extra = mode === 'editor' ? `${dataId(it)} data-part="label" class="lbl"` : '';
       s += textBlock(doc, [{ t: it.label, italic: it.italic !== false }], lp.x, lp.y, lp.anchor, lp.font, c, extra);
     }
     if (mode !== 'editor') return s;
-    return `<g data-id="${it.id}" class="it arrow"><path class="hit" d="M${f(a[0])},${f(a[1])} L${f(b[0])},${f(b[1])}"/>${s}</g>`;
+    return `<g${dataId(it)} class="it arrow"><path class="hit" d="M${f(a[0])},${f(a[1])} L${f(b[0])},${f(b[1])}"/>${s}</g>`;
   }
   function box(doc, it, mode) {
     const stroke = it.stroke === 'none' ? 'none' : col(doc, it.stroke, '@line');
@@ -189,30 +266,31 @@
       s += textBlock(doc, lines, (it.x + it.w / 2) * G, y, 'middle', font, col(doc, it.color, '@line'));
     }
     if (mode !== 'editor') return s;
-    return `<g data-id="${it.id}" class="it box"><rect class="hit" x="${f(it.x * G)}" y="${f(it.y * G)}" width="${f(it.w * G)}" height="${f(it.h * G)}"/>${s}</g>`;
+    return `<g${dataId(it)} class="it box"><rect class="hit" x="${f(it.x * G)}" y="${f(it.y * G)}" width="${f(it.w * G)}" height="${f(it.h * G)}"/>${s}</g>`;
   }
   // Logos (vector, any colour) and pictures (embedded as data URLs, so a drawing stays one file).
   const p6 = v => +(+v).toPrecision(6);
+  const IMG_SRC = /^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i;
   function image(doc, it, mode) {
     const x = it.x * G, y = it.y * G, w = it.w * G, h = it.h * G;
     let s = '';
-    const L = it.logo && SE.LOGOS && SE.LOGOS[it.logo];
+    const L = it.logo && SE.LOGOS && Object.prototype.hasOwnProperty.call(SE.LOGOS, it.logo) && SE.LOGOS[it.logo];
     if (L) {
       const c = col(doc, it.color, '#3263CD');
       s = `<g transform="translate(${f(x)},${f(y)}) scale(${p6(w / L.vb[2])},${p6(h / L.vb[3])})">` +
         L.paths.map(d => `<path d="${d}" style="fill:${c};stroke:none"/>`).join('') + '</g>';
-    } else if (it.src) {
+    } else if (it.src && IMG_SRC.test(it.src)) {           // a picture the editor read (a data: URL), never a link
       s = `<image href="${esc(it.src)}" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" preserveAspectRatio="none"${it.opacity != null && it.opacity < 1 ? ` opacity="${f(it.opacity)}"` : ''}/>`;
     } else if (mode === 'editor') {
       s = `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" style="fill:none;stroke:#e01b24;stroke-width:0.3"/>`;
     }
     if (mode !== 'editor') return s;
-    return `<g data-id="${it.id}" class="it image"><rect class="hit" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}"/>${s}</g>`;
+    return `<g${dataId(it)} class="it image"><rect class="hit" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}"/>${s}</g>`;
   }
   function text(doc, it, mode) {
     const font = fontOf(doc, it);
     const lines = String(it.text || '').split('\n').map(t => ({ t, italic: !!it.italic }));
-    const extra = mode === 'editor' ? ` data-id="${it.id}" class="it text"` : '';
+    const extra = mode === 'editor' ? `${dataId(it)} class="it text"` : '';
     const fill = col(doc, it.color, '@line');
     let s = textBlock(doc, lines, it.x * G, it.y * G, it.anchor || 'start', font, fill, extra);
     if (it.bold) s = s.replace('<text ', '<text font-weight="bold" ');
@@ -227,13 +305,14 @@
     const tr = SE.partTransform(it);
     if (mode !== 'editor') return `<g transform="${tr}">${m}</g>`;
     const b = it.box || [0, 0, 0, 0], p = 0.15;
-    return `<g data-id="${it.id}" class="it shape" transform="${tr}"><rect class="hit" x="${f((b[0] - p) * G)}" y="${f((b[1] - p) * G)}" width="${f((b[2] - b[0] + 2 * p) * G)}" height="${f((b[3] - b[1] + 2 * p) * G)}"/>${m}</g>`;
+    return `<g${dataId(it)} class="it shape" transform="${tr}"><rect class="hit" x="${f((b[0] - p) * G)}" y="${f((b[1] - p) * G)}" width="${f((b[2] - b[0] + 2 * p) * G)}" height="${f((b[3] - b[1] + 2 * p) * G)}"/>${m}</g>`;
   }
 
   const DRAW = { part, wire, arrow, box, text, image, shape };
   // Order: boxes (backgrounds) first, then wires, parts and drawings, arrows, text; junction dots over the wires.
   const ORDER = { image: 0, box: 0, wire: 1, part: 2, shape: 2, arrow: 3, text: 4 };
   function items(doc, mode, only) {
+    heavy = overBudget(doc);
     const list = doc.items.filter(it => !only || only.has(it.id)).slice().sort((a, b) => (ORDER[a.t] - ORDER[b.t]));
     let s = '';
     let dotsDone = false;
@@ -258,5 +337,5 @@
     return s;
   }
 
-  SE.render = { scaleStrokes, symScale, strokeK, image, items, defs, defId, defKey, fontOf, partLabels, labelPlace, arrowLabelPlace, symbolMarkup, head, textBlock };
+  SE.render = { scaleStrokes, symScale, strokeK, image, items, defs, defId, defKey, fontOf, partLabels, labelPlace, arrowLabelPlace, textAbove, symbolMarkup, head, textBlock };
 })(typeof window !== 'undefined' ? (window.SE = window.SE || {}) : module.exports);

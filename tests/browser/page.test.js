@@ -17,6 +17,7 @@ const state = page => page.evaluate(() => {
     size: pg.size, orient: pg.orient, rect: SE.model.pageRect(E.doc, null),
     panel: size ? size.value : null, setting: SE.ui.settings.newPage,
     inView: r.width > 50 && r.left >= c.left - 1 && r.right <= c.right + 1 && r.top >= c.top - 1 && r.bottom <= c.bottom + 1,
+    corner: [r.left - c.left, r.top - c.top], zoom: E.view.s * 25.4 / 96,
   };
 });
 // A start with these settings saved (and no drawing to bring back)
@@ -31,15 +32,21 @@ async function restart(page, settings) {
   await ready(page);
 }
 
-test('a new drawing starts on a US Letter page, landscape, all of it in view', async () => {
+test('a new drawing starts on a US Letter page, landscape, at 200 % from its top left corner; Shift+F shows all of it', async () => {
   const { page, errors, close } = await open();
   try {
-    const s = await state(page);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    let s = await state(page);
     assert.equal(s.size, 'Letter');
     assert.equal(s.orient, 'landscape');
     assert.deepEqual(s.rect, [0, 0, 279.4, 215.9]);
     assert.equal(s.panel, 'Letter', 'the Drawing panel shows it');
-    assert.ok(s.inView, 'the whole page is in view');
+    assert.ok(Math.abs(s.zoom - 2) < 1e-6, `at 200 %: ${s.zoom}`);
+    assert.ok(s.corner.every(v => Math.abs(v - 20) <= 1), `the page's top left corner 20 px inside the drawing area: ${s.corner}`);
+    await page.focus('#canvas');
+    await page.keyboard.press('Shift+F');
+    s = await state(page);
+    assert.ok(s.inView, 'Shift+F: the whole page is in view');
     // the Settings' default for new drawings
     assert.equal(s.setting, 'Letter');
     await page.click('button[data-cmd="settings"]');

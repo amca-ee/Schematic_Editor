@@ -4,9 +4,13 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
 
-const URL_ = pathToFileURL(path.join(__dirname, '..', '..', 'web', 'index.html')).href + '?offline';
+const BASE = pathToFileURL(path.join(__dirname, '..', '..', 'web', 'index.html')).href;
+const URL_ = BASE + '?offline';
 
 // One browser for a test file; returns open(): a fresh page (empty storage) with the library built, errors collected.
+// open({ query, context, page, url }): the editor opened with this query instead of ?offline ('' for none), after
+// context(ctx) and page(page) have set up what they need before it loads (network routes, a clock); url: another
+// copy's index.html (file://).
 function browserFor(test) {
   let browser;
   test.before(async () => {
@@ -14,13 +18,16 @@ function browserFor(test) {
     browser = await chromium.launch(channel === 'chromium' ? {} : { channel });
   });
   test.after(async () => { if (browser) await browser.close(); });
-  return async function open() {
+  return async function open(o = {}) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    if (o.context) await o.context(ctx);
     const page = await ctx.newPage();
+    if (o.page) await o.page(page);
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-    await page.goto(URL_);
+    const base = o.url || BASE;
+    await page.goto(o.query == null ? base + '?offline' : base + (o.query ? '?' + o.query : ''));
     await page.waitForFunction(() => window.SE && SE.ed && SE.ed.doc && document.querySelectorAll('#groups .tile').length > 0);
     return { page, errors, close: () => ctx.close() };
   };
