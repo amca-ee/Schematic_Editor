@@ -257,16 +257,22 @@
     const stroke = it.stroke === 'none' ? 'none' : col(doc, it.stroke, '@line');
     const fill = it.fill === 'none' || !it.fill ? 'none' : col(doc, it.fill);
     const w = it.sw || doc.lineWidth || SE.STYLE.stroke;
-    let s = `<rect x="${f(it.x * G)}" y="${f(it.y * G)}" width="${f(it.w * G)}" height="${f(it.h * G)}"${it.rx ? ` rx="${f(it.rx)}"` : ''} style="fill:${fill};stroke:${stroke};stroke-width:${f(w)}${dashOf(doc, it)}"/>`;
+    // its outline (model.js: basic shapes), with these attributes; a pointed one's line joins are round, so that they
+    // stay within half the line's width of its box
+    const c = SE.model.corners(it);
+    const outline = (attrs, rx) => it.form === 'ellipse' ? `<ellipse${attrs} cx="${f((it.x + it.w / 2) * G)}" cy="${f((it.y + it.h / 2) * G)}" rx="${f(it.w / 2 * G)}" ry="${f(it.h / 2 * G)}"`
+      : c ? `<path${attrs} d="M${c.map(p => `${f(p[0] * G)},${f(p[1] * G)}`).join(' L')} Z"`
+        : `<rect${attrs} x="${f(it.x * G)}" y="${f(it.y * G)}" width="${f(it.w * G)}" height="${f(it.h * G)}"${rx ? ` rx="${f(rx)}"` : ''}`;
+    let s = `${outline('', it.rx)} style="fill:${fill};stroke:${stroke};stroke-width:${f(w)}${c ? ';stroke-linejoin:round' : ''}${dashOf(doc, it)}"/>`;
     if (it.text) {
       const font = fontOf(doc, it);
       const lines = String(it.text).split('\n').map(t => ({ t, italic: !!it.italic }));
-      const lh = font.size * 1.25;
-      const y = (it.y + it.h / 2) * G - (lines.length * lh) / 2 + font.size * 0.85;
-      s += textBlock(doc, lines, (it.x + it.w / 2) * G, y, 'middle', font, col(doc, it.color, '@line'));
+      const lh = font.size * 1.25, mid = SE.model.boxMid(it);
+      const y = mid[1] * G - (lines.length * lh) / 2 + font.size * 0.85;
+      s += textBlock(doc, lines, mid[0] * G, y, 'middle', font, col(doc, it.color, '@line'));
     }
     if (mode !== 'editor') return s;
-    return `<g${dataId(it)} class="it box"><rect class="hit" x="${f(it.x * G)}" y="${f(it.y * G)}" width="${f(it.w * G)}" height="${f(it.h * G)}"/>${s}</g>`;
+    return `<g${dataId(it)} class="it box">${outline(' class="hit"')}/>${s}</g>`;
   }
   // Logos (vector, any colour) and pictures (embedded as data URLs, so a drawing stays one file).
   const p6 = v => +(+v).toPrecision(6);
@@ -310,25 +316,37 @@
 
   const DRAW = { part, wire, arrow, box, text, image, shape };
   // Order: boxes (backgrounds) first, then wires, parts and drawings, arrows, text; junction dots over the wires.
-  const ORDER = { image: 0, box: 0, wire: 1, part: 2, shape: 2, arrow: 3, text: 4 };
   function items(doc, mode, only) {
     heavy = overBudget(doc);
-    const list = doc.items.filter(it => !only || only.has(it.id)).slice().sort((a, b) => (ORDER[a.t] - ORDER[b.t]));
+    const M = SE.model, list = M.drawOrder(doc.items.filter(it => !only || only.has(it.id)));
     let s = '';
     let dotsDone = false;
+    // The junction dots over the wires and under the rest. With a wire or something under the wires on a level of its
+    // own, each dot right over the topmost wire it is on: what covers the wires covers it too.
+    const own = list.some(it => it.z != null && (it.t === 'wire' || it.z <= M.LEVEL.wire));
+    const over = new Map();
+    if (own) {
+      const wires = list.filter(it => it.t === 'wire');
+      for (const j of dotList(doc, only)) {
+        const w = wires.filter(w => w.pts.some((p, i) => SE.same(p, j.p) || (i && M.onSegment(j.p, w.pts[i - 1], p)))).pop();
+        if (!over.has(w)) over.set(w, []);
+        over.get(w).push(j);
+      }
+    }
     for (const it of list) {
-      if (!dotsDone && ORDER[it.t] > 1) { s += dots(doc, only, mode); dotsDone = true; }
+      if (!dotsDone && M.levelOf(it) > M.LEVEL.wire) { s += dots(doc, own ? over.get(undefined) || [] : dotList(doc, only), mode); dotsDone = true; }
       const one = (DRAW[it.t] || (() => ''))(doc, it, mode);
       // a locked item cannot be clicked in the editor (its pins still take wires)
       s += mode === 'editor' && it.locked ? `<g class="locked">${one}</g>` : one;
+      if (own && over.has(it)) s += dots(doc, over.get(it), mode);
     }
-    if (!dotsDone) s += dots(doc, only, mode);
+    if (!dotsDone) s += dots(doc, own ? over.get(undefined) || [] : dotList(doc, only), mode);
     return s;
   }
-  function dots(doc, only, mode) {
+  const dotList = (doc, only) => SE.model.junctions(doc).filter(j => !only || (j.wire && only.has(j.wire.id)));
+  function dots(doc, list, mode) {
     let s = '';
-    for (const j of SE.model.junctions(doc)) {
-      if (only && !(j.wire && only.has(j.wire.id))) continue;
+    for (const j of list) {
       // the dot grows with the wire: 0.40 mm at the sheet's 0.265 mm lines
       const w = (j.wire && j.wire.w) || doc.lineWidth || SE.STYLE.stroke;
       const r = Math.max(0.3, SE.STYLE.dot * w / SE.STYLE.stroke);
@@ -337,5 +355,5 @@
     return s;
   }
 
-  SE.render = { scaleStrokes, symScale, strokeK, image, items, defs, defId, defKey, fontOf, partLabels, labelPlace, arrowLabelPlace, textAbove, symbolMarkup, head, textBlock };
+  SE.render = { scaleStrokes, symScale, strokeK, image, box, items, defs, defId, defKey, fontOf, partLabels, labelPlace, arrowLabelPlace, textAbove, symbolMarkup, head, textBlock };
 })(typeof window !== 'undefined' ? (window.SE = window.SE || {}) : module.exports);

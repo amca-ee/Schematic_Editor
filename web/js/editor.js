@@ -5,7 +5,7 @@
   const $ = id => document.getElementById(id);
   const E = SE.ed = {
     doc: M.newDoc(), lib: null, sel: new Set(), tool: 'select', place: null,
-    view: { x: -10, y: -10, s: 6 }, grid: true, hist: [], redoStack: [], clip: null, pasteN: 0,
+    view: { x: -10, y: -10, s: 6 }, grid: true, hist: [], redoStack: [], clip: null,
     drag: null, wire: null, cursor: null, hot: null, space: false, listeners: {}, fileName: '', fileHandle: null,
   };
   const on = (ev, fn) => { (E.listeners[ev] = E.listeners[ev] || []).push(fn); };
@@ -112,6 +112,7 @@
     const d = SE.render.defs(E.doc);
     if (d !== lastDefs) { symdefs.innerHTML = d; lastDefs = d; }
     drawing.innerHTML = SE.render.items(E.doc, 'editor');
+    groupBoxes.clear();
     // the page
     const b = drawingBBox();
     const pg = M.pageRect(E.doc, b);
@@ -213,6 +214,21 @@
     return b;
   }
   E.itemBoxMm = itemBoxMm;
+  // The box (mm) of a group's items, their lines included ({ id, ids }, model.js), kept until the drawing is drawn
+  // anew: the overlay asks for it at every move of the pointer.
+  let groupBoxes = new Map();
+  function groupBox(g) {
+    const key = g.id + '|' + g.ids.length;
+    if (!groupBoxes.has(key)) {
+      let b = null;
+      for (const id of g.ids) {
+        const it = M.byId(E.doc, id), c = it && itemBoxMm(it), o = it ? lineOf(it) / 2 : 0;
+        if (c) b = SE.union(b, [c[0] - o, c[1] - o, c[2] + o, c[3] + o]);
+      }
+      groupBoxes.set(key, b);
+    }
+    return groupBoxes.get(key);
+  }
   // How wide an item's lines are drawn (mm), as render.js draws them: a box's outline, an arrow's shaft, a part's or
   // a Graphic's symbol lines; a text or a picture has none
   function lineOf(it) {
@@ -250,7 +266,14 @@
     const rr = Math.max(2.5, Math.min(6, 0.5 * G * E.view.s));
     for (const p of unwired.ends) ring(p, 'loose', rr);
     for (const p of unwired.open) ring(p, 'loose open', 3);
-    // selection
+    // selection. A group selected whole has one frame round all of it (its wires still lit, its parts' pins shown); with
+    // something in a group selected, a quiet frame shows the group round it.
+    const frame = (b, cls) => {
+      if (b) overlay.appendChild(el('rect', { class: 'groupbox' + cls, x: f(b[0] - 5 * px), y: f(b[1] - 5 * px), width: f(b[2] - b[0] + 10 * px), height: f(b[3] - b[1] + 10 * px), rx: f(3 * px), 'stroke-width': f((cls ? 1 : 1.5) * px) }));
+    };
+    const around = M.groupAround(doc, E.sel), framed = new Set();
+    if (around) frame(groupBox(around), ' around');
+    if (E.sel.size > 1) for (const g of M.groupsIn(doc, E.sel)) { g.ids.forEach(i => framed.add(i)); frame(groupBox(g), ''); }
     for (const id of E.sel) {
       const it = M.byId(doc, id);
       if (!it) continue;
@@ -272,14 +295,16 @@
       }
       // 2 px outside the item's lines, which go out of its box by half their width (a box's outline: at a high zoom
       // the dashes would be under it)
-      const b = itemBoxMm(it), o = lineOf(it) / 2 + 2 * px;
+      const b = framed.has(id) ? null : itemBoxMm(it), o = lineOf(it) / 2 + 2 * px;
       if (b) overlay.appendChild(el('rect', { class: 'selbox', x: f(b[0] - o), y: f(b[1] - o), width: f(b[2] - b[0] + 2 * o), height: f(b[3] - b[1] + 2 * o), 'stroke-width': f(px), 'stroke-dasharray': `${f(4 * px)} ${f(3 * px)}` }));
       if (E.sel.size === 1 && it.t === 'arrow') {
         for (const k of ['a', 'b']) handle(it[k][0] * G, it[k][1] * G, `${k}:${id}`, 'move', ['circle', { class: 'handle', cx: f(it[k][0] * G), cy: f(it[k][1] * G), r: f(4 * px), 'stroke-width': f(1.2 * px) }]);
       }
-      if (E.sel.size === 1 && (it.t === 'box' || it.t === 'image')) {
-        const x = (it.x + it.w) * G, y = (it.y + it.h) * G;
-        handle(x, y, `rs:${id}`, 'nwse-resize', ['rect', { class: 'handle', x: f(x - 4 * px), y: f(y - 4 * px), width: f(8 * px), height: f(8 * px), 'stroke-width': f(1.2 * px) }]);
+      // a box is sized by any of its corners (rs:id:0 to 3, clockwise from the top left), a picture by the bottom right
+      // one (rs:id, a box's third), as is a box so small on the screen that four would leave nothing to move it by
+      if (E.sel.size === 1 && (it.t === 'box' || it.t === 'image')) for (const k of it.t === 'box' && Math.max(it.w, it.h) * G >= 28 * px ? [0, 1, 3, 2] : [2]) {
+        const x = (it.x + (k === 1 || k === 2 ? it.w : 0)) * G, y = (it.y + (k > 1 ? it.h : 0)) * G;
+        handle(x, y, `rs:${id}${k === 2 ? '' : ':' + k}`, k % 2 ? 'nesw-resize' : 'nwse-resize', ['rect', { class: 'handle', x: f(x - 4 * px), y: f(y - 4 * px), width: f(8 * px), height: f(8 * px), 'stroke-width': f(1.2 * px) }]);
       }
       const sb = E.sel.size === 1 && (it.t === 'part' || it.t === 'shape') && !it.locked ? M.bounds(doc, it) : null;
       if (sb) {
@@ -309,7 +334,12 @@
       // the pins it goes round (a wire over a pin would join it: a short), lit
       for (const q of E.wire.blocked || []) overlay.appendChild(el('circle', { class: 'pinhot blocked', cx: f(q[0] * G), cy: f(q[1] * G), r: f(6 * px), 'stroke-width': f(px) }));
     }
-    if (D && (D.type === 'newArrow' || D.type === 'newBox') && D.cur) {
+    const ghost = html => { const g = el('g', { class: 'ghost' }); g.innerHTML = html; overlay.appendChild(g); };
+    if (D && D.type === 'newBox' && (D.pl || D.even)) {
+      ghost(SE.render.box(doc, M.shapeItem(D.pl ? D.pl.shape : 'rectangle', D.a, D.cur, D.pl && D.pl.r, D.even), 'export'));
+    } else if (E.tool === 'place' && E.place && E.place.shape) {
+      if (E.cursor) ghost(SE.render.box(doc, M.shapeItem(E.place.shape, snap(E.cursor), null, E.place.r), 'export'));
+    } else if (D && (D.type === 'newArrow' || D.type === 'newBox') && D.cur) {
       const a = D.a, b = D.cur;
       if (D.type === 'newBox') {
         overlay.appendChild(el('rect', { class: 'preview', x: f(Math.min(a[0], b[0]) * G), y: f(Math.min(a[1], b[1]) * G), width: f(Math.abs(b[0] - a[0]) * G), height: f(Math.abs(b[1] - a[1]) * G), 'stroke-width': f(1.5 * px) }));
@@ -360,16 +390,18 @@
   function undo() {
     closeInPlace(true);
     if (!E.hist.length) return;
+    const whole = M.groupsIn(E.doc, E.sel);
     E.redoStack.push(snapshot());
     E.doc = JSON.parse(E.hist.pop());
-    pruneSel(); changed('undo'); emit('sel');
+    pruneSel(); keepWhole(whole); changed('undo'); emit('sel');
   }
   function redo() {
     closeInPlace(true);
     if (!E.redoStack.length) return;
+    const whole = M.groupsIn(E.doc, E.sel);
     E.hist.push(snapshot());
     E.doc = JSON.parse(E.redoStack.pop());
-    pruneSel(); changed('redo'); emit('sel');
+    pruneSel(); keepWhole(whole); changed('redo'); emit('sel');
   }
   // After undo or redo: what is gone or locked is no longer selected.
   function pruneSel() { for (const id of [...E.sel]) { const it = M.byId(E.doc, id); if (!it || it.locked) E.sel.delete(id); } }
@@ -523,6 +555,7 @@
     // takes the next free number, as a pasted one does
     renumber(added.filter(i => i.t === 'part' && i.name));
     E.doc.items.push(...added);
+    overMoved(added);
     const ids = added.map(i => i.id);
     if (E.tool !== 'select') setTool('select');
     changed('example'); select(ids);
@@ -548,6 +581,7 @@
     checkpoint();
     it.id = it.id || SE.uid(it.t[0]);
     E.doc.items.push(it);
+    overMoved([it]);
     changed('add');
     select([it.id]);
     if (!keepTool) setTool('select');
@@ -582,21 +616,29 @@
     if (!shift) setTool('select');
   }
 
-  // Enter with a symbol or a logo armed (from the keys too: a tile, the search): placed in the middle of the view, on
+  // Enter with a symbol, a shape or a logo armed (from the keys too: a tile, the search): placed in the middle of the view, on
   // the grid as a click puts it (a logo by its middle), and selected, so that the arrows move it on; then the Select
   // tool, as after a click.
   function placeInView() {
     const r = svg.getBoundingClientRect();
     const c = gridOf([E.view.x + r.width / 2 / E.view.s, E.view.y + r.height / 2 / E.view.s]);
+    if (E.place.shape) { placeShape(E.place, snap(c)); return; }
     if (!E.place.logo) { placePart(snap(c), false); return; }
     const L = logoItem(E.place, c);
     addItem(logoItem(E.place, snap([c[0] - L.w / 2, c[1] - L.h / 2], 0.25)));
   }
 
+  // A basic shape placed (pl: { shape, r }): its middle at a, or in the box from a to b (even: as wide as high).
+  function placeShape(pl, a, b, even, keepTool) {
+    const it = M.shapeItem(pl.shape, a, b, pl.r, even);
+    if (it) addItem(it, true);
+    if (!keepTool) setTool('select');
+  }
+
   function deleteSel() {
     if (!E.sel.size) return;
     checkpoint();
-    E.doc.items = E.doc.items.filter(i => !E.sel.has(i.id));
+    E.doc.items = M.tidyGroups(E.doc.items.filter(i => !E.sel.has(i.id)));
     E.sel.clear();
     changed('delete'); emit('sel');
   }
@@ -620,8 +662,19 @@
     if (items.length === 1 && items[0].t === 'part') c = [items[0].x, items[0].y];      // about its own origin
     else {                                                // a drawing's origin is its corner: about the middle
       let b = null;
-      for (const it of items) b = SE.union(b, M.bounds(E.doc, it));
-      c = [Math.round((b[0] + b[2]) / 2), Math.round((b[1] + b[3]) / 2)];
+      for (const it of items) {
+        // (a text and a picture keep their orientation: the point of each that turns)
+        const p = it.t === 'text' ? [it.x, it.y] : it.t === 'image' ? [it.x + it.w / 2, it.y + it.h / 2] : null;
+        b = SE.union(b, p ? [...p, ...p] : M.bounds(E.doc, it));
+      }
+      // on a half step too, so that two mirrors or four turns bring it back (a turn of one odd by even: half a step
+      // aside, or its corners would leave the grid). A middle off the half steps: about the nearest one, of two as near
+      // the even one, or each press would go on the same way
+      const near = v => (Math.abs(v - Math.floor(v) - 0.5) < 1e-6 ? 2 * Math.round(v / 2) : Math.round(v));
+      const X = near(b[0] + b[2]), Y = near(b[1] + b[3]);
+      c = [X / 2, Y / 2];
+      if (k !== 'h' && k !== 'v') { if ((X + Y) % 2) { const i = k === -1 ? 1 : 0; c[i] += (i ? Y : X) % 2 ? 0.5 : -0.5; } }
+      else if (items.length === 1 && items[0].t === 'box') c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];    // a mirror leaves a box where it is
     }
     const turns = k === -1 ? 3 : 1, kk = k === -1 ? 1 : k;
     // a turn while dragging is part of the drag: what is moved turns where it is now and the move goes on, and the
@@ -639,9 +692,10 @@
     if (E.drag && E.drag.type === 'handle') E.drag = null;                // a drag of a handle ends
     const before = snapshot(), redo0 = E.redoStack, out = checkpoint();
     const mapPoint = p => { for (let i = 0; i < turns; i++) p = M.turnPoint(p, c, kk); return p; };
-    const plan = M.followPlan(E.doc, items.map(i => i.id), mapPoint);
+    const plan = M.followPlan(E.doc, items.map(i => i.id), mapPoint), gs = M.groupsIn(E.doc, E.sel);
     for (const it of items) for (let i = 0; i < turns; i++) M.turnItem(E.doc, it, c, kk);
     M.followApply(E.doc, plan, mapPoint);
+    keepWhole(gs);
     if (snapshot() === before) {                          // nothing changed (a mirror of what is its own mirror): no step
       E.hist.pop(); if (out != null) E.hist.unshift(out); E.redoStack = redo0;
       drawOverlay(); return;
@@ -674,10 +728,21 @@
     }
     return best;
   }
-  E.unlock = id => {
+  // What Unlock this unlocks for a locked item: its group, the outermost one that is locked as a whole, else it alone.
+  E.lockedWith = id => {
     const it = M.byId(E.doc, id);
-    if (!it || !it.locked) return;
-    checkpoint(); delete it.locked; changed('unlock'); select([id]);
+    if (!it || !it.locked) return [];
+    // (a wire drawn in it since is not locked)
+    const of = g => E.doc.items.filter(i => (i.grp || []).includes(g));
+    const g = (it.grp || []).find(g => of(g).every(i => i.locked || i.t === 'wire') && of(g).filter(i => i.locked).length > 1);
+    return g == null ? [id] : of(g).map(i => i.id);
+  };
+  E.unlock = id => {
+    const ids = E.lockedWith(id);
+    if (!ids.length) return;
+    checkpoint();
+    for (const i of ids) delete M.byId(E.doc, i).locked;
+    changed('unlock'); select(ids);
   };
   E.unlockAll = () => {
     const list = E.doc.items.filter(i => i.locked);
@@ -688,25 +753,160 @@
     select(list.map(i => i.id));
     emit('toast', `Unlocked ${list.length} item${list.length > 1 ? 's' : ''} (now selected).`);
   };
+  // ------------------------------------------------------------ groups
+  // Group: what is selected is clicked, moved, turned, copied and deleted as one from then on (model.js: groups). A
+  // click takes the whole group, another click the thing in it that was clicked; groups can be in groups.
+  E.canGroup = () => M.canGroup(E.doc, E.sel);
+  E.canUngroup = () => M.groupsToOpen(E.doc, E.sel).length > 0;
+  E.groupSel = () => {
+    if (!E.canGroup()) {
+      const n = E.selected().length;
+      emit('toast', n > 1 ? (M.groupsIn(E.doc, E.sel).some(g => g.ids.length === n) ? 'The selection is a group already. Ctrl+Shift+G ungroups it.'
+        : 'With the rest of their group these are a group already. Esc selects all of it.')
+        : 'Select two or more things to group first (Shift+click, or drag round them).');
+      return;
+    }
+    checkpoint();
+    const ids = M.group(E.doc, E.sel);
+    changed('group'); select(ids);
+    emit('toast', `Grouped ${ids.length} items. Click one again to select it alone; Ctrl+Shift+G ungroups.`);
+  };
+  E.ungroupSel = () => {
+    if (!E.canUngroup()) { emit('toast', 'No group is selected.'); return; }
+    checkpoint();
+    const n = M.ungroup(E.doc, E.sel);
+    changed('ungroup'); select([...E.sel]);
+    emit('toast', n > 1 ? `Ungrouped ${n} groups.` : 'Ungrouped.');
+  };
+  // Do two items overlap as they are drawn? A function of the two; what it finds out about an item it keeps (by id), so
+  // it is for the drawing as it is now.
+  function overlaps() {
+    const rects = new Map(), pad = 0.15;
+    const boxOf = q => [Math.min(...q.map(p => p[0])) * G, Math.min(...q.map(p => p[1])) * G, Math.max(...q.map(p => p[0])) * G, Math.max(...q.map(p => p[1])) * G];
+    // a line in pieces of half a step (a straight one along the grid in one)
+    const run = (a, b) => {
+      const n = a[0] === b[0] || a[1] === b[1] ? 1 : Math.min(400, Math.ceil(2 * Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]))));
+      const at = t => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+      return Array.from({ length: n }, (_, i) => boxOf([at(i / n), at((i + 1) / n)]));
+    };
+    // an ellipse, a triangle or a diamond, a little smaller than it is (as inset), in 32 strips, each as wide as it is
+    // in its middle; null: a rectangle
+    const strips = it => {
+      const p = Math.min(pad / G, it.w / 2, it.h / 2);
+      it = Object.assign({}, it, { x: it.x + p, y: it.y + p, w: it.w - 2 * p, h: it.h - 2 * p });
+      const c = it.form === 'ellipse' ? Array.from({ length: 48 }, (_, i) => [it.x + it.w / 2 * (1 + Math.cos(i * Math.PI / 24)), it.y + it.h / 2 * (1 + Math.sin(i * Math.PI / 24))]) : M.corners(it);
+      return c && Array.from({ length: 32 }, (_, i) => {
+        const y0 = it.y + it.h * i / 32, y1 = it.y + it.h * (i + 1) / 32, y = (y0 + y1) / 2, xs = [];
+        c.forEach((a, j) => {
+          const b = c[(j + 1) % c.length];
+          if (y >= Math.min(a[1], b[1]) && y <= Math.max(a[1], b[1])) xs.push(...(a[1] === b[1] ? [a[0], b[0]] : [a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])]));
+        });
+        return xs.length ? [Math.min(...xs) * G, y0 * G, Math.max(...xs) * G, y1 * G] : null;
+      }).filter(Boolean);
+    };
+    // a box a little smaller than it is, so that a wire that ends on a pin or an edge does not count as over it
+    // (one thinner than that twice: its middle)
+    const inset = b => { if (!b) return []; const x = Math.min(pad, (b[2] - b[0]) / 2), y = Math.min(pad, (b[3] - b[1]) / 2); return [[b[0] + x, b[1] + y, b[2] - x, b[3] - y]]; };
+    // where an item is drawn (mm)
+    const of = it => {
+      if (rects.has(it.id)) return rects.get(it.id);
+      let r;
+      if (it.t === 'wire') r = [].concat(...it.pts.slice(1).map((p, i) => run(it.pts[i], p)));
+      else if (it.t === 'arrow') r = run(it.a, it.b);
+      else if (it.t === 'part' || it.t === 'shape') { const b = M.bounds(E.doc, it); r = inset(b && b.map(v => v * G)); }
+      else r = (it.t === 'box' && strips(it)) || inset(itemBoxMm(it));
+      // its label, and a box's text, which may be wider than the box
+      if (it.t === 'arrow' || it.t === 'part' || it.t === 'shape' || it.t === 'box') for (const n of drawing.querySelectorAll(`[data-id="${CSS.escape(it.id)}"]` + (it.t === 'box' ? ' text' : '[data-part="label"]'))) {
+        try { const b = n.getBBox(); if (b.width) r = r.concat(inset([b.x, b.y, b.x + b.width, b.y + b.height])); } catch (e) { /* hidden */ }
+      }
+      rects.set(it.id, r);
+      return r;
+    };
+    // a wire along a rectangle's edge, on its line
+    const along = (b, w) => {
+      if (b.t !== 'box' || b.form || w.t !== 'wire') return false;
+      const B = [b.x * G, b.y * G, (b.x + b.w) * G, (b.y + b.h) * G], o = lineOf(b) / 2;
+      return o > 0 && of(w).some(q => [0, 1].some(k => q[k] === q[k + 2] && (Math.abs(q[k] - B[k]) <= o || Math.abs(q[k] - B[k + 2]) <= o) && Math.min(q[3 - k], B[3 - k]) - Math.max(q[1 - k], B[1 - k]) > pad));
+    };
+    return (a, b) => along(a, b) || along(b, a) || of(a).some(p => of(b).some(q => Math.max(p[0], q[0]) <= Math.min(p[2], q[2]) && Math.max(p[1], q[1]) <= Math.min(p[3], q[3])));
+  }
+  // What is new (drawn, placed, pasted: added, the last of the drawing's items) goes over a thing under it that was
+  // brought forward: on its type's level it would be hidden under it. Not a box drawn round that thing. Several keep
+  // their order. ask: changes nothing, only says whether one of them is under such a thing.
+  function overMoved(added, ask) {
+    const up = E.doc.items.filter(i => i.z > M.LEVEL[i.t] && !added.includes(i));
+    if (!up.length) return false;
+    redraw();                                        // (their labels are measured as they are drawn)
+    const over = overlaps();
+    const round = (it, u) => { const a = it.t === 'box' && M.bounds(E.doc, it), b = a && M.bounds(E.doc, u); return b && a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3] && a.some((v, k) => v !== b[k]); };
+    const O = M.drawOrder(E.doc.items);
+    const z = Math.max(...up.filter(u => added.some(it => O.indexOf(u) > O.indexOf(it) && !round(it, u) && over(u, it))).map(M.levelOf));
+    if (!Number.isFinite(z)) return false;
+    if (ask) return true;
+    const L = M.drawOrder(added);
+    for (const it of L) if (M.levelOf(it) < z) it.z = z;
+    E.doc.items = E.doc.items.filter(i => !added.includes(i)).concat(L);
+    return true;
+  }
+  // Over and under: the selection to the front or the back of the drawing, or past the next thing it overlaps.
+  E.restack = to => {
+    closeInPlace(true);
+    if (!E.selected().length) { emit('toast', 'Select what to bring forward or send back first.'); return; }
+    const before = snapshot();
+    const doc = JSON.parse(before);
+    if (!M.restack(doc, new Set(E.selected().map(i => i.id)), to, overlaps())) {
+      emit('toast', { front: 'It is at the front already.', back: 'It is at the back already.', up: 'Nothing it overlaps is over it.', down: 'Nothing it overlaps is under it.' }[to]);
+      return;
+    }
+    checkpoint();
+    E.doc = doc;
+    changed('order'); emit('sel');
+  };
+  // The group round what is selected in it, selected whole (Esc, Select the group). False: not inside one.
+  E.selectAround = () => {
+    const g = M.groupAround(E.doc, E.sel);
+    if (g) select(g.ids);
+    return !!g;
+  };
+  // Groups that were selected whole (groupsIn) still are after a move, a turn or a sizing: a wire made or cut in one on
+  // the way belongs to it.
+  function keepWhole(gs) {
+    if (!gs.length) return;
+    const ids = new Set(gs.map(g => g.id));
+    for (const it of E.doc.items) if (!it.locked && it.grp && it.grp.some(g => ids.has(g))) E.sel.add(it.id);
+  }
   // ------------------------------------------------------------ clipboard
   function clipOf(items) {
-    const syms = {};
+    const syms = {}, has = new Set(items);
+    items = E.doc.items.filter(i => has.has(i));      // in the drawing's order, not the order they were clicked in
     for (const it of items) if (it.t === 'part' && E.doc.symbols[it.sym]) syms[it.sym] = E.doc.symbols[it.sym];
-    return { items: SE.clone(items), symbols: SE.clone(syms) };
+    return { items: M.groupsKept(E.doc, new Set(items.map(i => i.id)), SE.clone(items)), symbols: SE.clone(syms) };
   }
   function copySel(cut) {
     const items = E.selected();
     if (!items.length) return;
     E.clip = clipOf(items);
-    E.pasteN = cut ? -1 : 0;             // what was cut pastes back where it was; a copy comes beside it
-    try { localStorage.setItem('se:clip', JSON.stringify(E.clip)); } catch (e) { /* ok */ }
+    pasted = { d: [0, 0], n: cut ? -1 : 0, at: mouseMm() && mouse, clip: JSON.stringify(E.clip) };
+    try { localStorage.setItem('se:clip', JSON.stringify(E.clip)); } catch (e) {
+      // too large for it (a picture): what it held goes, or Paste would take that; this window has it in E.clip
+      try { localStorage.removeItem('se:clip'); } catch (e2) { /* ok */ }
+    }
     if (cut) deleteSel();
   }
-  // Items from a clipboard into the drawing, moved by d, new and selected. The clipboard (in this browser's storage,
+  // Where the mouse is on the drawing (mm), null when it is elsewhere (a button, the palette, out of the window)
+  let mouse = null;
+  function mouseMm() {
+    if (!mouse) return null;
+    const n = document.elementFromPoint(mouse.clientX, mouse.clientY);
+    return n && (svg.contains(n) || n.closest('#emptyHint')) ? world(mouse) : null;
+  }
+  // Items from a clipboard into the drawing, new and selected, moved by d, or by what d(items, symbols) says once they
+  // are clean. The clipboard (in this browser's storage,
   // where another window or a page may have put it) is cleaned as a drawing file is.
-  function insertClip(clip, d) {
+  function insertClip(clip, d, still) {
     const items = M.cleanItems(SE.clone(clip.items)), syms = M.cleanSymbols(SE.clone(clip.symbols || {}));
     if (!items.length) return;
+    if (typeof d === 'function') d = d(items, syms);
     checkpoint();
     const as = {};
     for (const [k, s] of Object.entries(syms)) as[k] = adoptSymbol(k, s);
@@ -716,16 +916,17 @@
       M.translate(it, d);
       return it;
     });
+    M.renewGroups(added);
     renumber(added.filter(i => i.t === 'part'));
     E.doc.items.push(...added);
+    overMoved(added);
     changed('paste'); select(added.map(i => i.id));
-    // what was pasted in view (a new drawing opens on the page's corner, a copy keeps its place on the page): once the
-    // caller is done with it, as the menu's Paste here moves it to where the menu was opened
-    queueMicrotask(() => {
-      let b = null;
-      for (const it of added) if (E.doc.items.includes(it)) b = SE.union(b, itemBoxMm(it));
-      if (b) reveal(b);
-    });
+    // what was pasted in view (a new drawing opens on the page's corner, a copy keeps its place on the page); at the
+    // mouse it is in view, and the view stays
+    if (still) return;
+    let b = null;
+    for (const it of added) b = SE.union(b, itemBoxMm(it));
+    if (b) reveal(b);
   }
   // A part whose designator is taken gets the next free number: R_2 → R_3, M1 → M2, C_{12} → C_{13}.
   function renumber(parts) {
@@ -736,15 +937,51 @@
       if (it.name) used.add(it.name);
     }
   }
-  function paste() {
+  // Paste: with its middle where the mouse is on the drawing (to: a point in mm, the menu's). The mouse where it was
+  // at the copy, or at the last paste, or not on the drawing: beside the last one, two steps right and down (never
+  // hidden on top of it); what was cut goes back where it was.
+  let pasted = { d: [0, 0], n: 0, at: null, clip: '' };      // the last copy or paste: its offset, -1 for a cut, the mouse (on the screen)
+  function paste(to) {
     let clip = E.clip;
     try { const c = localStorage.getItem('se:clip'); if (c) clip = JSON.parse(c); } catch (e) { /* ok */ }
     if (!clip || !Array.isArray(clip.items) || !clip.items.length) return;
-    E.pasteN = (E.pasteN || 0) + 1;
-    insertClip(clip, [2 * E.pasteN, 2 * E.pasteN]);
+    const key = JSON.stringify(clip), at = to || mouseMm();
+    if (key !== pasted.clip) pasted = { d: [0, 0], n: 0, at: null, clip: key };     // copied in another window
+    const was = pasted.at, moved = !!at && !!(to || !was || Math.hypot(mouse.clientX - was.clientX, mouse.clientY - was.clientY) > 4);
+    insertClip(clip, (items, symbols) => {
+      const doc = Object.assign({}, E.doc, { symbols: Object.assign({}, E.doc.symbols, symbols) });
+      const box = it => { const b = M.bounds(doc, it); return b && b.every(Number.isFinite) ? b : null; };
+      let d = [pasted.d[0] + 2 * (pasted.n + 1), pasted.d[1] + 2 * (pasted.n + 1)];
+      if (moved) {
+        // texts as wide as they are drawn
+        const texts = items.filter(it => it.t === 'text' && box(it)), m = texts.length ? SE.exporter.measure(Object.assign({}, doc, { items: texts })) : null;
+        let b = m && m.every(Number.isFinite) ? m.map(v => v / G) : null;
+        for (const it of items) { const q = it.t === 'text' && m ? null : box(it); if (q) b = SE.union(b, q); }
+        // whole steps, so that all of it keeps its place on the grid
+        d = b ? [Math.round(at[0] / G - (b[0] + b[2]) / 2), Math.round(at[1] / G - (b[1] + b[3]) / 2)] : [0, 0];
+      }
+      d = offLike(items, doc, d);
+      pasted = { d, n: 0, at: moved ? mouse : was, clip: key };
+      return d;
+    }, moved);
   }
   // A copy of the selection beside it; the clipboard keeps what it holds.
-  function duplicate() { const items = E.selected(); if (items.length) insertClip(clipOf(items), [2, 2]); }
+  function duplicate() { const items = E.selected(); if (items.length) insertClip(clipOf(items), its => offLike(its, E.doc, [2, 2])); }
+  // The offset d, two steps on for as long as all of the items would be exactly on their like, where nobody sees that
+  // there are two.
+  function offLike(items, doc, d) {
+    const box = it => { const b = M.bounds(doc, it); return b && b.every(Number.isFinite) ? b : null; };
+    const by = (p, o) => p.map((v, i) => (v + o[i % 2]).toFixed(3)).join(' '), there = new Set();
+    const spot = (it, b, o) => {
+      // what the box does not tell: a wire's or an arrow's points (from either end), a triangle's corners, a text's side
+      const p = ((it.t === 'wire' ? it.pts : it.t === 'arrow' ? [it.a, it.b] : it.t === 'box' && M.corners(it)) || []).map(q => by(q, o));
+      return [it.t, it.sym || '', it.form || '', it.anchor || 'start', by(b, o), [p.join(), p.slice().reverse().join()].sort()[0]].join('|');
+    };
+    for (const it of E.doc.items) { const b = box(it); if (b) there.add(spot(it, b, [0, 0])); }
+    const mine = items.map(it => [it, box(it)]);
+    while (mine.every(([it, b]) => b && there.has(spot(it, b, d)))) d = [d[0] + 2, d[1] + 2];
+    return d;
+  }
 
   // ------------------------------------------------------------ tools
   function setTool(t, place) {
@@ -770,6 +1007,8 @@
     text: ['Click and type · _ subscript, ^ superscript, \\alpha',
       'Click where the text starts and type; Enter ends it, Shift+Enter starts a new line. As in LaTeX: _ for an index, ^ for an exponent, \\alpha for α (U_{in}, i_L, x^2).'],
     box: ['Drag a box', 'Drag from one corner of the box to the other; double-click it to type its text.'],
+    shape: ['Click to place it, or drag its size · Esc stops',
+      'Click where its middle goes, or drag from one corner to the other to give it its size (Shift: as wide as high); Enter puts it in the middle of the view. Shift+click keeps placing; Esc stops.'],
     place: ['Click to place · R rotate · H, V mirror · Esc stops',
       'Click to place (Enter: in the middle of the view); R or Ctrl+R rotates (Shift: the other way), H and V mirror; Shift+click keeps placing; Esc stops.'],
   };
@@ -782,15 +1021,17 @@
     text: ['F2 or double-click to edit · _ subscript, ^ superscript, \\alpha',
       'F2 or a double-click edits it where it is: _ for an index, ^ for an exponent, \\alpha for α (U_{in}, i_L, x^2). Shift+Enter starts a new line.'],
     arrow: ['Drag its ends · F2 or double-click to edit its label', 'Drag its ends to move them. F2 or a double-click edits its label: _ for an index, ^ for an exponent (i_L, u_{CE}).'],
-    box: ['Drag its corner to size it · F2 or double-click to edit its text', 'Drag its bottom right corner to size it. F2 or a double-click edits its text; Shift+Enter starts a new line.'],
+    box: ['Drag a corner to size it · F2 or double-click to edit its text', 'Drag a corner to size it (Shift: in proportion; a square or a circle always, Shift: freely). F2 or a double-click edits its text; Shift+Enter starts a new line.'],
     image: ['Drag its corner to size it', 'Drag its bottom right corner to size it (Shift: any ratio).'],
   };
   function hint() {
     const n = $('stHint');
     if (!n) return;
     const s = E.tool === 'select' ? E.selected() : [];
-    const h = s.length > 1 ? [`${s.length} selected · R rotate · H, V mirror · Ctrl+D duplicates`, `${s.length} items selected. R or Ctrl+R rotates them (Shift: the other way), H and V mirror, Ctrl+D duplicates, Ctrl+L locks, Del deletes; drag one to move them all.`]
-      : s.length === 1 ? SEL_HINTS[s[0].t] || HINTS.select : HINTS[E.tool] || ['', ''];
+    const one = s.length > 1 && s.some(i => i.grp) && M.groupsIn(E.doc, E.sel);
+    const h = one && one.length === 1 && one[0].ids.length === s.length ? ['Click a part again to select it alone', `A group of ${s.length} items: drag it to move it, R turns it, Ctrl+D duplicates it. Click something in it again to select it alone (Esc: back to the group); a double-click edits a text or a label. Ctrl+Shift+G ungroups it.`]
+      : s.length > 1 ? [`${s.length} selected · R rotate · H, V mirror · Ctrl+D duplicates`, `${s.length} items selected. R or Ctrl+R rotates them (Shift: the other way), H and V mirror, Ctrl+D duplicates, Ctrl+G groups, Ctrl+L locks, Del deletes; drag one to move them all.`]
+      : s.length === 1 ? SEL_HINTS[s[0].t] || HINTS.select : HINTS[E.tool === 'place' && E.place && E.place.shape ? 'shape' : E.tool] || ['', ''];
     n.textContent = h[0];
     // the tooltip after anything that copies the text into it on a change of the text (ui.js does)
     n.title = h[1];
@@ -817,6 +1058,22 @@
       else if (it.t === 'wire') it.pts.forEach(consider);
     }
     return best;
+  }
+  // Is all that has a pin, an end or a corner at p hidden there, under a filled box or a picture? (A press there takes
+  // what is seen.) With p on its outline, what goes on from there under it is; a wire that comes to it from outside is not.
+  function covered(p) {
+    const L = M.drawOrder(E.doc.items), covers = [];
+    const by = q => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1; return [p[0] + (q[0] - p[0]) * 0.05 / d, p[1] + (q[1] - p[1]) * 0.05 / d]; };
+    for (let k = L.length - 1; k >= 0; k--) {
+      const i = L[k];
+      if (i.t === 'image' || (i.t === 'box' && i.fill && i.fill !== 'none')) { if (!i.locked) covers.push(i); continue; }     // (a locked one takes no press)
+      // where it goes on from p: a wire's points before and after, the middle of a part
+      let on = [];
+      if (i.t === 'wire') i.pts.forEach((q, n) => { if (SE.same(q, p)) on.push(...[i.pts[n - 1], i.pts[n + 1]].filter(Boolean)); });
+      else if (M.pinned(i) && M.pinsOf(E.doc, i).some(q => SE.same(q, p))) { const b = M.bounds(E.doc, i); on = [[(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]]; }
+      if (on.length && !covers.some(c => on.every(q => M.inBox(c, by(q))))) return false;
+    }
+    return true;
   }
   function onWire(p) {
     return E.doc.items.some(w => w.t === 'wire' && w.pts.some((q, i) => (SE.same(q, p)) || (i < w.pts.length - 1 && M.onSegment(p, q, w.pts[i + 1]))));
@@ -1004,9 +1261,12 @@
     const pts = M.simplify(W.pts);
     if (pts.length >= 2) {
       checkpoint();
-      const it = { t: 'wire', id: SE.uid('w'), pts };
+      const it = { t: 'wire', id: SE.uid('w'), pts }, gs = M.groupsAtEnds(E.doc, pts), whole = M.groupsIn(E.doc, E.sel);
+      if (gs.length) it.grp = gs;                    // between two things of a group: in the group
       E.doc.items.push(it);
-      changed('wire');
+      overMoved([it]);
+      keepWhole(whole);
+      changed('wire'); emit('sel');
     }
     drawOverlay();
   }
@@ -1056,6 +1316,7 @@
     svg.setPointerCapture(ev.pointerId);
     const sg = snap(g);
     const t = E.tool;
+    if (t === 'place' && E.place.shape) { E.drag = { type: 'newBox', a: sg, cur: sg, pl: E.place, sx: ev.clientX, sy: ev.clientY }; return; }   // a click, or its size dragged
     if (t === 'place') { placePart(sg, ev.shiftKey); return; }
     if (t === 'wire') { wireClick(E.hot || sg, ev.detail >= 2); return; }
     if (t === 'arrow') {
@@ -1064,7 +1325,7 @@
       E.drag = { type: 'newArrow', a: p, cur: p, moved: false };
       return;
     }
-    if (t === 'box') { E.drag = { type: 'newBox', a: sg, cur: sg }; return; }
+    if (t === 'box') { E.drag = { type: 'newBox', a: sg, cur: sg, sx: ev.clientX, sy: ev.clientY }; return; }
     if (t === 'text') {
       const p = snap(g, 0.25);
       afterClick(() => editInPlace(null, p));
@@ -1077,22 +1338,30 @@
       startHandle(handle, g); return;
     }
     const hot = hotPoint(g);
-    if (hot && (!hit || Math.hypot(hot[0] - g[0], hot[1] - g[1]) < 0.35) && !ev.shiftKey) {
+    if (hot && (!hit || (Math.hypot(hot[0] - g[0], hot[1] - g[1]) < 0.35 && !covered(hot))) && !ev.shiftKey) {
       E.drag = { type: 'pinWire', from: hot, start: g, hitId: hit && hit.id };
       return;
     }
     if (hit && M.byId(E.doc, hit.id)) {
-      const id = hit.id;
-      if (hit.label) {
+      // of a group, the whole of it (or, with something in it selected, the thing in it): unit
+      const id = hit.id, unit = M.pickOf(E.doc, E.sel, id);
+      if (hit.label && unit.length < 2) {            // (a label moves by itself, but one in a group with the group)
         if (!E.sel.has(id)) select([id], ev.shiftKey);
         const it = M.byId(E.doc, id);
         // lo0: the label's offset as the item has it (none, null or a place), for a drag that ends where it began
         E.drag = { type: 'label', id, start: g, doc: E.doc, orig: (it.lo || [0, 0]).slice(), lo0: it.lo && it.lo.slice ? it.lo.slice() : it.lo };
         return;
       }
-      if (ev.shiftKey) { if (E.sel.has(id)) E.sel.delete(id); else select([id], true); drawOverlay(); emit('sel'); return; }
-      if (!E.sel.has(id)) select([id]);
+      if (ev.shiftKey) {
+        if (E.sel.has(id)) (unit.every(i => E.sel.has(i)) ? unit : [id]).forEach(i => E.sel.delete(i));
+        else select(unit, true);
+        drawOverlay(); emit('sel'); return;
+      }
+      // a click on a group that is selected takes what was clicked in it, once the button comes up where it went down
+      const into = M.pickInto(E.doc, E.sel, id);
+      if (!E.sel.has(id)) select(unit);
       startMove(g, ev.altKey);
+      E.drag.into = into;
       return;
     }
     E.drag = { type: 'band', start: mm, cur: mm, add: ev.shiftKey };
@@ -1127,6 +1396,7 @@
     const changes = (it, i) => to[i] > 0 && Math.abs(to[i] - (it.s || 1)) > 1e-9;
     if (!items.some(changes)) return;                     // each at that size already: nothing to do, no step
     if (!noCheckpoint) checkpoint();
+    const gs = M.groupsIn(E.doc, E.sel);
     // each in turn, as each will be: the wire one moves keeps off where the ones after it go
     const will = items.map((it, i) => { if (!changes(it, i)) return null; const c = SE.clone(it); if (Math.abs(to[i] - 1) < 1e-9) delete c.s; else c.s = to[i]; return c; });
     // and none before one whose pin, or the wiring that follows it, is where a pin of it will be: it would come down on
@@ -1170,13 +1440,14 @@
       const plan = M.pinned(it) ? M.followPlan(E.doc, [it.id], null, order.slice(n + 1).map(j => will[j]), was) : null;
       sizeTo(it, SE.clone(it), to[i], [it.x, it.y], plan);
     });
+    keepWhole(gs);
     changed('size');
   };
   // A move of the selection (by the pointer from grid point g, or by the keys).
   function moveOf(items, g, fine) {
     const onlyText = items.every(i => i.t === 'text');
     // the wires' plan is made at the first step (a click that does not move needs none)
-    return { type: 'move', start: g, doc: E.doc, items: items.map(i => ({ it: i, orig: SE.clone(i) })), plan: null, step: (fine || onlyText) ? 0.25 : 1, cp: false, d: [0, 0], turns: [] };
+    return { type: 'move', start: g, doc: E.doc, items: items.map(i => ({ it: i, orig: SE.clone(i) })), plan: null, step: (fine || onlyText) ? 0.25 : 1, cp: false, d: [0, 0], turns: [], gs: M.groupsIn(E.doc, E.sel) };
   }
   function startMove(g, fine) { E.drag = moveOf(E.selected(), g, fine); }
   // The moved items to their first places moved by d, and the wires as the plan of the move says (D: the move).
@@ -1244,8 +1515,9 @@
     checkpoint();
     run.d = [run.d[0] + d[0], run.d[1] + d[1]];
     applyMove(run.d, run.D);
+    keepWhole(run.D.gs);
     changed('move');
-    run.steps = steps; run.edits = edits;
+    run.key = selKey(); run.steps = steps; run.edits = edits;
   };
 
   function move(ev) {
@@ -1275,7 +1547,7 @@
       const onHandle = hEl && (ev.shiftKey || !pinOverCorner(hEl.getAttribute('data-h'), g));
       const hitEl = !hEl && tg && tg.closest && tg.closest('#drawing [data-id]');
       const hp = onHandle ? null : hotPoint(g);
-      onPin = !!hp && (!hitEl || Math.hypot(hp[0] - g[0], hp[1] - g[1]) < 0.35);
+      onPin = !!hp && (!hitEl || (Math.hypot(hp[0] - g[0], hp[1] - g[1]) < 0.35 && !covered(hp)));
       E.hot = onPin ? hp : null;
       const under = hitEl && M.byId(E.doc, hitEl.getAttribute('data-id'));
       const P = hp && pinAt(hp);
@@ -1285,7 +1557,12 @@
     if (!D) { drawOverlay(); return; }
     if (D.type === 'band') { D.cur = mm; drawOverlay(); return; }
     if (D.type === 'newArrow') { D.cur = snap(g, 0.5); D.moved = D.moved || !SE.same(D.cur, D.a); drawOverlay(); return; }
-    if (D.type === 'newBox') { D.cur = snap(g); drawOverlay(); return; }
+    if (D.type === 'newBox') {
+      D.moved = D.moved || Math.hypot(ev.clientX - D.sx, ev.clientY - D.sy) > 4;        // a click may slip a little
+      D.cur = D.moved ? snap(g) : D.a;
+      D.even = ev.shiftKey && !SE.same(D.cur, D.a);
+      drawOverlay(); return;
+    }
     if (D.type === 'pinWire') {
       if (Math.hypot(g[0] - D.start[0], g[1] - D.start[1]) > 0.4) {
         E.drag = null;
@@ -1341,7 +1618,17 @@
         if (ev.shiftKey) { it.w = Math.max(0.25, q[0] - o.x); it.h = Math.max(0.25, q[1] - o.y); }
         else { it.w = Math.max(0.5, q[0] - o.x); it.h = +(it.w / ratio).toFixed(3); }
       }
-      else if (D.kind === 'rs') { it.w = Math.max(1, sg[0] - o.x); it.h = Math.max(1, sg[1] - o.y); }
+      else if (D.kind === 'rs') {
+        // the corner across stays; a square or a circle (keep) stays one, Shift: the other way round
+        const k = D.k >= 0 ? D.k : 2, sx = k === 1 || k === 2 ? 1 : -1, sy = k > 1 ? 1 : -1;
+        const F = [sx > 0 ? o.x : o.x + o.w, sy > 0 ? o.y : o.y + o.h];
+        // one step at least, or what it had when that was less
+        const min = v => (v > 0 ? Math.min(1, v) : 1), dw = sx * (sg[0] - F[0]), dh = sy * (sg[1] - F[1]);
+        let w = Math.max(min(o.w), dw), h = Math.max(min(o.h), dh);
+        if (!o.keep !== !ev.shiftKey && o.w > 0 && o.h > 0) { const s = Math.max(dw / o.w, dh / o.h, Math.min(1, 1 / Math.max(o.w, o.h))); w = +(o.w * s).toFixed(3); h = +(o.h * s).toFixed(3); }
+        it.w = w; it.h = h;
+        it.x = sx > 0 ? o.x : +(F[0] - w).toFixed(3); it.y = sy > 0 ? o.y : +(F[1] - h).toFixed(3);
+      }
       else if (D.kind === 'ps') {
         // the opposite corner stays; the size follows the pointer along the diagonal, in quarter steps
         const box = it.t === 'part' ? (E.doc.symbols[it.sym] || {}).box : it.box;
@@ -1389,7 +1676,7 @@
     if (D.type === 'pan') {
       svg.classList.remove('panning'); E.drag = null;
       if (D.right && !D.moved) {                      // a right click: the menu, for what is under the pointer
-        if (D.hitId && !E.sel.has(D.hitId)) select([D.hitId]);
+        if (D.hitId && !E.sel.has(D.hitId)) select(M.pickOf(E.doc, E.sel, D.hitId));
         else if (!D.hitId && E.sel.size) select([]);
         emit('menu', { x: ev.clientX, y: ev.clientY, lockedId: D.hitId ? null : lockedAt(mm) });
       }
@@ -1404,7 +1691,7 @@
         const b = itemBoxMm(it);
         return b && b[0] >= x0 && b[2] <= x1 && b[1] >= y0 && b[3] <= y1;
       }).map(it => it.id);
-      select(ids, D.add); return;
+      select(M.pickBand(E.doc, ids), D.add); return;
     }
     if (D.type === 'newArrow') {
       if (D.moved) { makeArrow(D.a, snap(g, 0.5)); E.drag = null; }
@@ -1412,18 +1699,19 @@
     }
     if (D.type === 'newBox') {
       E.drag = null;
-      const a = D.a, b = snap(g);
-      const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
-      const w = Math.max(1, Math.abs(b[0] - a[0])), h = Math.max(1, Math.abs(b[1] - a[1]));
-      addItem({ t: 'box', x, y, w, h, stroke: '@line', fill: 'none' });
+      const a = D.a, b = D.moved ? snap(g) : a, click = SE.same(a, b);
+      if (D.pl) { placeShape(D.pl, a, b, ev.shiftKey, click && ev.shiftKey); return; }
+      // the Box tool: a rectangle (Shift: a square); a click makes the smallest one
+      addItem(click ? { t: 'box', x: a[0], y: a[1], w: 1, h: 1, stroke: '@line', fill: 'none' } : M.shapeItem('rectangle', a, b, 0, ev.shiftKey));
       return;
     }
     if (D.type === 'pinWire') {         // a click on a pin: select what is under it
       E.drag = null;
-      if (D.hitId) select([D.hitId], ev.shiftKey);
+      if (D.hitId) select(M.pickInto(E.doc, E.sel, D.hitId) || M.pickOf(E.doc, E.sel, D.hitId), ev.shiftKey);
       return;
     }
     E.drag = null;
+    if (D.type === 'move' && D.into && !D.g) { select(D.into); return; }    // a click on a selected group: one step in
     // a wire whose end was dragged onto its other end is gone (not left in the drawing as a wire of one point)
     if (D.type === 'handle' && D.cp) {
       const w = M.byId(E.doc, D.id);
@@ -1440,7 +1728,7 @@
       if (E.dirty !== gs.dirty) { E.dirty = gs.dirty; emit('dirty'); }
       scheduleSave();                               // an autosave during the gesture may hold where it went
     }
-    if (D.cp) { changed('drag'); emit('sel'); }
+    if (D.cp) { if (D.gs) keepWhole(D.gs); changed('drag'); emit('sel'); }
     drawOverlay();
   }
   // A drag's gesture, from its first change to the end (turns during a move included, as they carry it on): the
@@ -1502,8 +1790,8 @@
     const R = SE.render, doc = E.doc;
     if (it.t === 'text') return { x: it.x * G, y: it.y * G, anchor: it.anchor || 'start', font: R.fontOf(doc, it) };
     if (it.t === 'box') {
-      const font = R.fontOf(doc, it), lh = font.size * 1.25, n = Math.max(1, String(it.text || '').split('\n').length);
-      return { x: (it.x + it.w / 2) * G, y: (it.y + it.h / 2) * G - (n * lh) / 2 + font.size * 0.85, anchor: 'middle', font };
+      const font = R.fontOf(doc, it), lh = font.size * 1.25, n = Math.max(1, String(it.text || '').split('\n').length), mid = M.boxMid(it);
+      return { x: mid[0] * G, y: mid[1] * G - (n * lh) / 2 + font.size * 0.85, anchor: 'middle', font };
     }
     if (it.t === 'arrow') return R.arrowLabelPlace(doc, it);
     // a part: where its name or value goes (drawn here with that line shown, 'X' if it has none yet)
@@ -1596,6 +1884,7 @@
       s.typing = true;                                 // its own step: the box stays open (checkpoint)
       try { st.out = checkpoint(); } finally { s.typing = false; }
       s.step = st;
+      s.seen = !!it && !(it.t === 'box' && it.fill && it.fill !== 'none') && !overMoved([it], true);    // (a filled box would hide what is drawn on it)
     }
     if (it) {
       it[s.key] = v;
@@ -1604,6 +1893,7 @@
     } else {
       it = { t: 'text', id: SE.uid('t'), x: s.at[0], y: s.at[1], text: v, italic: !!s.o.italic };
       if (s.o.anchor && s.o.anchor !== 'start') it.anchor = s.o.anchor;
+      if (s.o.grp) it.grp = s.o.grp.slice();
       E.doc.items.push(it);
       s.id = it.id; s.made = true;
       s.hide.textContent = hideRule(it);
@@ -1639,6 +1929,7 @@
         changed('delete'); emit('sel');
       }
       if (E.hist[E.hist.length - 1] === snapshot()) dropStep(st);           // as it was: no step
+      else if (it && s.seen && overMoved([it])) changed('order');           // its text now under a thing brought forward: over it
     }
     if ((s.made || !s.id) && E.tool === 'text') setTool('select');
   }
@@ -1653,26 +1944,32 @@
     const under = document.elementsFromPoint(ev.clientX, ev.clientY);
     const hit = under.map(n => n.closest && n.closest('#drawing [data-id]')).find(Boolean);
     // nothing under the pointer: inside a box (one without a fill takes the pointer on its outline only), where its
-    // text goes, its text is edited; the topmost box there that is not locked
-    const it = hit ? M.byId(E.doc, hit.getAttribute('data-id')) : boxAt(gridOf(world(ev)));
+    // text goes, its text is edited; the smallest box there that is not locked
+    const at = gridOf(world(ev));
+    let it = hit ? M.byId(E.doc, hit.getAttribute('data-id')) : boxAt(at);
+    if (hit && it && it.t === 'box') it = boxAt(at, it) || it;      // an unfilled one on a filled one takes no press itself
     if (!it || it.locked) return;
     if (it.t === 'wire') { labelWire(it, gridOf(world(ev))); return; }
     select([it.id]);
     const line = it.t === 'part' && under.map(n => n.closest && n.closest('#drawing tspan[data-line]')).find(Boolean);
     if (!editInPlace(it, line ? line.getAttribute('data-line') : partField(it))) emit(it.t === 'text' || it.t === 'box' ? 'editText' : 'editLabel');
   }
-  // The topmost box, not locked, whose inside holds the point (grid)
-  function boxAt(g) {
-    for (let i = E.doc.items.length - 1; i >= 0; i--) {
-      const b = E.doc.items[i];
-      if (b.t === 'box' && !b.locked && g[0] > b.x && g[0] < b.x + b.w && g[1] > b.y && g[1] < b.y + b.h) return b;
+  // The smallest box, not locked, whose inside holds the point (grid), of equal ones the topmost: a frame is drawn after
+  // what it is round. on: of those drawn over this one, and no larger than it
+  function boxAt(g, on) {
+    const L = M.drawOrder(E.doc.items);
+    let best = null, area = on ? on.w * on.h + 1e-6 : Infinity;
+    for (let i = L.length - 1; i >= 0 && L[i] !== on; i--) {
+      const b = L[i];
+      if (b.t === 'box' && !b.locked && M.inBox(b, g) && b.w * b.h < area) { best = b; area = b.w * b.h - 1e-6; }
     }
-    return null;
+    return best;
   }
   // A part's field edited when the part itself is: its name, or its value when only that is shown
   const partField = it => it.t !== 'part' ? null : it.showName === false && it.value && it.showValue !== false ? 'value' : 'name';
   // A label for a wire, typed beside it where it was double-clicked (g, grid): above a horizontal segment, right of a
-  // vertical one; a new text, italic as a quantity is (U_{DC}, i_L), that stays where it is put.
+  // vertical one; a new text, italic as a quantity is (U_{DC}, i_L), that stays where it is put (and is in the groups
+  // the wire is in: it moves with them).
   function labelWire(w, g) {
     let best = null;
     for (let i = 1; i < w.pts.length; i++) {
@@ -1684,9 +1981,9 @@
     if (!best) return;
     const font = SE.render.fontOf(E.doc, { t: 'text' }), size = font.size / G;
     const p = snap(best.p, 0.25);
-    if (best.vertical) editInPlace(null, [p[0] + 0.5, p[1] + size * 0.35], { anchor: 'start', italic: true });
+    if (best.vertical) editInPlace(null, [p[0] + 0.5, p[1] + size * 0.35], { anchor: 'start', italic: true, grp: w.grp });
     // above: its indices clear the wire, as an arrow's label clears its shaft
-    else editInPlace(null, [p[0], +(p[1] - SE.render.textAbove(font, w.w || E.doc.lineWidth || SE.STYLE.stroke) / G).toFixed(3)], { anchor: 'middle', italic: true });
+    else editInPlace(null, [p[0], +(p[1] - SE.render.textAbove(font, w.w || E.doc.lineWidth || SE.STYLE.stroke) / G).toFixed(3)], { anchor: 'middle', italic: true, grp: w.grp });
   }
   // Where F2 puts a wire's label (grid): the middle of the longest stretch of its segments that no junction, other
   // wire's end, pin or crossing wire is on (in the middle of a wire a T to another one is often just there: the label
@@ -1793,6 +2090,17 @@
       if (find) searchSymbols(); else emit('cmd', 'help');
       return;
     }
+    // Ctrl+G and Ctrl+Shift+G never open Edge's find bar: from a property's field or the edit box on the drawing they
+    // group and ungroup, what is typed kept; in the search nothing.
+    if (l0 === 'g' && !document.querySelector('dialog[open]')) {
+      ev.preventDefault();
+      if (typing(ev)) {
+        if (ev.target.id === 'search') return;
+        keepTyped(ev.target);
+        emit('cmd', ev.shiftKey ? 'ungroup' : 'group');
+        return;
+      }
+    }
     if (typing(ev) || document.querySelector('dialog[open]')) return;
     // In the palette (a group's heading, a tile) reached by the keys (Tab), the keys are its own: Space and Enter open
     // and close a group, the arrows go along the tiles. None acts on the drawing there, out of sight: only the window's
@@ -1829,6 +2137,7 @@
       if (l === 'd') { ev.preventDefault(); duplicate(); return; }
       if (l === 'a') { ev.preventDefault(); select(E.doc.items.map(i => i.id)); return; }
       if (l === 'l') { ev.preventDefault(); if (ev.shiftKey) E.unlockAll(); else E.lockSel(); return; }
+      if (l === 'g') { ev.preventDefault(); if (ev.shiftKey) E.ungroupSel(); else E.groupSel(); return; }
       if (l === 's') return cmd(ev.shiftKey ? 'saveAs' : 'save');
       if (l === 'o') return cmd('open');
       if (l === 'e') return cmd('export');
@@ -1836,6 +2145,10 @@
       if (k === '0') { ev.preventDefault(); fit(); return; }
       if (k === '+' || k === '=') { ev.preventDefault(); zoomCenter(1.25); return; }
       if (k === '-') { ev.preventDefault(); zoomCenter(0.8); return; }
+      // the bracket keys, by their place too where their character is not one of the above (Ctrl and + on a German
+      // keyboard is the key at ] and zooms)
+      const up = ev.code === 'BracketRight' || k === ']' || k === '}', dn = ev.code === 'BracketLeft' || k === '[' || k === '{';
+      if (up || dn) { ev.preventDefault(); E.restack(ev.shiftKey ? (up ? 'front' : 'back') : up ? 'up' : 'down'); }
       return;
     }
     if (ev.altKey) return;
@@ -1844,7 +2157,8 @@
         if (E.wire) { const W = E.wire; if (W.pts.length >= 2) finishWire(); else { E.wire = null; } drawOverlay(); return; }
         if (E.drag && E.drag.type === 'newArrow') { E.drag = null; drawOverlay(); return; }
         if (E.tool !== 'select') { setTool('select'); return; }
-        select([]); return;
+        if (!E.selectAround()) select([]);             // out of a group one step at a time
+        return;
       case 'Enter':
         if (E.wire) { finishWire(); return; }
         if (onDrawing(ev) && !E.drag && E.tool === 'place' && E.place) { ev.preventDefault(); placeInView(); return; }
@@ -1935,13 +2249,18 @@
     svg.addEventListener('contextmenu', ev => ev.preventDefault());
     svg.addEventListener('pointerleave', () => { E.hot = null; E.hover = null; svg.classList.remove('onpin'); E.cursor = E.wire ? E.cursor : null; drawOverlay(); });
     window.addEventListener('keydown', key);
+    window.addEventListener('pointermove', ev => { if (ev.pointerType !== 'touch') mouse = { clientX: ev.clientX, clientY: ev.clientY }; }, true);
+    document.documentElement.addEventListener('pointerleave', () => { mouse = null; });
     window.addEventListener('keyup', ev => { if (ev.key === ' ') E.space = false; });
+    // Shift pressed or let go with the mouse still, a box's size being dragged: shown as it will be made
+    const even = ev => { const D = E.drag; if (ev.key === 'Shift' && D && D.type === 'newBox') { D.even = ev.type === 'keydown' && !SE.same(D.cur, D.a); drawOverlay(); } };
+    window.addEventListener('keydown', even); window.addEventListener('keyup', even);
     window.addEventListener('resize', setView);
     new ResizeObserver(setView).observe(svg);
     // placing by drag and drop from the palette
     svg.addEventListener('dragover', ev => {
       const ty = ev.dataTransfer.types;
-      if (ty.includes('text/x-symbol') || ty.includes('text/x-logo') || ty.includes('text/x-example') || ty.includes('Files')) { ev.preventDefault(); E.cursor = gridOf(world(ev)); }
+      if (ty.includes('text/x-symbol') || ty.includes('text/x-shape') || ty.includes('text/x-logo') || ty.includes('text/x-example') || ty.includes('Files')) { ev.preventDefault(); E.cursor = gridOf(world(ev)); }
     });
     svg.addEventListener('drop', ev => {
       closeInPlace(true);                              // an edit box open: it ends here, its text kept (as a click does)
@@ -1952,6 +2271,8 @@
         insertExample(E.exampleById(exId), gridOf(world(ev)));
         return;
       }
+      const sh = ev.dataTransfer.getData('text/x-shape');
+      if (sh) { ev.preventDefault(); placeShape({ shape: sh }, snap(gridOf(world(ev)))); return; }
       const lg = ev.dataTransfer.getData('text/x-logo');
       if (lg) {
         ev.preventDefault();

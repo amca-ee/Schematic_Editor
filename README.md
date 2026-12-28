@@ -84,6 +84,18 @@ see the latest release or check now. To turn updates off, set `"autoUpdate": fal
 - **Arrows, text and boxes**: an arrow (`A`) is dragged from its tail to its head, then you type its label. Its colour
   is in its properties, with the scheme's Voltage and Current colours among them. Text (`T`): click and type. Boxes
   (`B`) are for drivers and controllers.
+- **Basic shapes**: square, rectangle, rounded rectangle, circle, ellipse, triangle and diamond, near the top of the
+  palette. Click one, then click where it goes, or drag from corner to corner to give it its size (`Shift`: as wide as
+  high). Any corner sizes it later (the bottom right one
+  when it is small on the screen); a square and a circle keep their proportions unless you hold `Shift`. Double-click
+  inside it to type its text. Its line, fill, dashes and kind of shape are in its properties.
+- **Groups**: `Ctrl+G` makes one thing of what is selected; groups can be put in groups. Click the group again to take
+  one part of it, and press `Esc` to go back to the group.
+- **What is on top**: when things overlap, `Ctrl+]` brings the selection forward and `Ctrl+[` sends it backward, past the
+  next thing it overlaps; with `Shift` it goes to the front or to the back. The same four are in the properties and in
+  the right-click menu. Whatever you have not moved keeps the usual order: boxes, wires, parts, arrows, texts.
+- **Copy and paste**: `Ctrl+V` puts the copy where the mouse is. If you have not moved the mouse since the copy or the
+  last paste, it goes beside the last one.
 - **Editing text**: double-click a text, an arrow or inside a box to edit its text or label where it is, or select it and
   press `F2` or `Enter`. On a part's label, a double-click edits the line you click, its name or its value. A
   double-click on a wire (or `F2` with the wire selected) puts a label beside it, above a horizontal wire or right of
@@ -112,10 +124,12 @@ see the latest release or check now. To turn updates off, set `"autoUpdate": fal
 | double-click, `F2`, `Enter` | edit a text, a label, a name or a value where it is; on a wire: a label beside it |
 | `R` or `Ctrl+R` / `Shift+R` | rotate 90° clockwise / anticlockwise (also while placing or dragging) |
 | `H` / `V` | mirror horizontally / vertically |
-| `Esc` | end the wire being drawn (it keeps what you clicked), cancel a drag (`Ctrl+Z` too); else clear the selection |
+| `Esc` | end the wire being drawn (it keeps what you clicked), cancel a drag (`Ctrl+Z` too); else from a part to its group, then clear the selection |
 | `Ctrl+L` / `Ctrl+Shift+L` | lock the selection / unlock everything; right-click a locked item to unlock just it |
+| `Ctrl+G` / `Ctrl+Shift+G` | group the selection, so that it is clicked, moved, turned, copied and deleted as one / ungroup; click a part of a selected group again to select it alone, `Esc` goes back to the group |
+| `Ctrl+]` / `Ctrl+[` | bring the selection forward / send it backward, past the next thing it overlaps; with `Shift` to the front / to the back |
 | right click, `Shift+F10` | menu for what is under the pointer or for the selection; right drag pans |
-| `Ctrl+C` `X` `V` `D`, `Ctrl+A` | copy, cut, paste, duplicate, select all |
+| `Ctrl+C` `X` `V` `D`, `Ctrl+A` | copy, cut, paste (where the mouse is), duplicate, select all |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |
 | `F` or `Ctrl+0` / `Shift+F` | zoom to the drawing / the whole page; `+` `−` zoom in and out |
 | `#` | grid on/off |

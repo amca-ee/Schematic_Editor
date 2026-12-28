@@ -57,7 +57,7 @@
   const IMG_SRC = /^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i;
   const ANCHORS = new Set(['start', 'middle', 'end']);
   const COLOR_KEYS = ['color', 'labelColor', 'stroke', 'fill'];
-  const NUM_KEYS = ['x', 'y', 'w', 'h', 'r', 's', 'rx', 'sw', 'fs', 'opacity', 'lp', 'side'];
+  const NUM_KEYS = ['x', 'y', 'w', 'h', 'r', 's', 'rx', 'sw', 'fs', 'opacity', 'lp', 'side', 'z'];
   const TEXT_KEYS = ['text', 'label', 'name', 'value'];
   const safeColor = c => SE.schemes.safeColor(c);
   // A font's name as the page draws it (schemes.fontName: its quotes and whatever else would end the CSS it goes in
@@ -94,6 +94,13 @@
     if (it.ff != null) { const ff = fontKept(it.ff); if (ff) it.ff = ff; else delete it.ff; }
     if (it.src != null && !(typeof it.src === 'string' && IMG_SRC.test(it.src))) delete it.src;
     if (it.lo != null) { const p = point(it.lo); if (p) it.lo = p; else delete it.lo; }
+    // a box's outline: one this editor does not have is kept (a later version may add it; drawn as a rectangle)
+    if (it.form != null && !(typeof it.form === 'string' && /^[a-z]{1,20}$/.test(it.form))) delete it.form;
+    if (it.keep != null && it.keep !== true) delete it.keep;
+    if (it.grp != null) {                       // the groups it is in (see groups, below)
+      const g = Array.isArray(it.grp) ? [...new Set(it.grp.filter(x => typeof x === 'string' && ID_OK.test(x)))].slice(0, GROUPS_DEEP) : [];
+      if (g.length) it.grp = g; else delete it.grp;
+    }
     if (it.t === 'wire') {
       const pts = Array.isArray(it.pts) ? it.pts.map(point) : null;
       if (!pts || pts.some(p => !p)) return null;
@@ -113,7 +120,7 @@
   }
   function cleanItems(items) {
     const ids = new Set();
-    return (Array.isArray(items) ? items : []).map(it => cleanItem(it, ids)).filter(Boolean);
+    return cleanGroups((Array.isArray(items) ? items : []).map(it => cleanItem(it, ids)).filter(Boolean));
   }
   // The drawing's copies of its symbols: their markup as plain drawing, their pins and box as numbers. (How much of
   // them is drawn has a budget in render.js: a symbol's size alone says nothing, as a sheet may bring a large one.)
@@ -172,6 +179,169 @@
 
   const byId = (doc, id) => doc.items.find(i => i.id === id);
 
+  // ------------------------------------------------------------ groups
+  // An item says which groups it is in: it.grp, their ids from the outermost to the innermost (none: not in one). The
+  // groups are what the items say, and nothing else is kept: what is deleted leaves its group, and editors before
+  // groups keep the field as it is. A unit of a group is an item right in it or a whole group in it; a group left with
+  // one unit is no longer one (tidyGroups takes it out; until then the functions here pass over it).
+  const GROUPS_DEEP = 64;                       // groups in groups: more than anyone makes
+  const unitKey = (it, path, k) => k < path.length ? 'g:' + path[k] : 'i:' + it.id;
+  // The groups of the items: paths (it => its groups, those of one unit left out) and ids (group => the ids of its
+  // items that are not locked: what a click, a move or a copy of it takes).
+  function groupsOf(items) {
+    const units = new Map(), ids = new Map();
+    for (const it of items) {
+      if (!it.grp) continue;
+      it.grp.forEach((g, k) => {
+        if (!units.has(g)) { units.set(g, new Set()); ids.set(g, []); }
+        units.get(g).add(unitKey(it, it.grp, k + 1));
+        if (!it.locked) ids.get(g).push(it.id);
+      });
+    }
+    const live = g => units.get(g).size > 1;
+    return { path: it => (it.grp ? it.grp.filter(live) : []), ids: g => ids.get(g) || [] };
+  }
+  // Groups of one unit out of the items' paths.
+  function tidyGroups(items) {
+    if (!items.some(it => it.grp)) return items;
+    const G0 = groupsOf(items), paths = items.map(G0.path);
+    items.forEach((it, i) => setPath(it, paths[i]));
+    return items;
+  }
+  function setPath(it, p) { if (p.length) it.grp = p; else delete it.grp; }
+  // From a file: a group is in one place, so where an item has it in another group than the first item that names it
+  // does, the item is in neither it nor what is below it.
+  function cleanGroups(items) {
+    const under = new Map();
+    for (const it of items) {
+      if (!it.grp) continue;
+      const k = it.grp.findIndex((g, i) => { const p = it.grp.slice(0, i).join(' '); if (!under.has(g)) under.set(g, p); return under.get(g) !== p; });
+      if (k >= 0) setPath(it, it.grp.slice(0, k));
+    }
+    return tidyGroups(items);
+  }
+  const unitIds = (G0, it, k) => { const p = G0.path(it); return k < p.length ? G0.ids(p[k]) : [it.id]; };
+  // The items of doc that sel (a Set of ids) holds and that are not locked.
+  const chosen = (doc, sel) => doc.items.filter(i => sel.has(i.id) && !i.locked);
+  // Does the group with the items m hold all n selected ones?
+  const holds = (m, sel, n) => m.length >= n && m.filter(i => sel.has(i)).length === n;
+  // The innermost of the groups of an item (path) that holds all of what is selected (n items) and more, -1: none.
+  function insideAt(G0, sel, n, path) {
+    if (!n) return -1;
+    for (let k = path.length - 1; k >= 0; k--) { const m = G0.ids(path[k]); if (m.length > n && holds(m, sel, n)) return k; }
+    return -1;
+  }
+  // What a click on the item id takes, the selection being sel: the whole of its outermost group; with something in
+  // one of its groups selected (so inside that group), the unit of that group it is in.
+  function pickOf(doc, sel, id) {
+    const it = byId(doc, id);
+    if (!it) return [];
+    const G0 = groupsOf(doc.items);
+    return unitIds(G0, it, insideAt(G0, sel, chosen(doc, sel).length, G0.path(it)) + 1);
+  }
+  // What a second click on the item id takes when sel is one of its groups, whole: the unit in it the item is in, one
+  // step further in. null: sel is not one, or there is nothing further in.
+  function pickInto(doc, sel, id) {
+    const it = byId(doc, id);
+    if (!it || !it.grp || sel.size < 2) return null;
+    const G0 = groupsOf(doc.items), p = G0.path(it), n = chosen(doc, sel).length;
+    for (let k = p.length - 1; k >= 0; k--) { const m = G0.ids(p[k]); if (m.length === n && holds(m, sel, n)) return unitIds(G0, it, k + 1); }
+    return null;
+  }
+  // What a selection band that holds the items ids takes: of a group, all of it or nothing.
+  function pickBand(doc, ids) {
+    const G0 = groupsOf(doc.items), has = new Set(ids);
+    return ids.filter(id => { const it = byId(doc, id), p = G0.path(it); return !p.length || G0.ids(p[0]).every(i => has.has(i)); });
+  }
+  // The group what is selected is inside of (some of it selected, not all): { id, ids }, or null.
+  function groupAround(doc, sel) {
+    const S = chosen(doc, sel);
+    if (!S.length || !S[0].grp) return null;
+    const G0 = groupsOf(doc.items), p = G0.path(S[0]), k = insideAt(G0, sel, S.length, p);
+    return k < 0 ? null : { id: p[k], ids: G0.ids(p[k]) };
+  }
+  // The groups that are selected whole, the outer one where one is in another: [{ id, ids }].
+  function groupsIn(doc, sel) {
+    const S = chosen(doc, sel), out = new Map();
+    if (!S.some(i => i.grp)) return [];
+    const G0 = groupsOf(doc.items), whole = new Map();
+    const isWhole = g => { if (!whole.has(g)) whole.set(g, G0.ids(g).every(i => sel.has(i))); return whole.get(g); };
+    for (const it of S) { const g = G0.path(it).find(isWhole); if (g != null && !out.has(g)) out.set(g, { id: g, ids: G0.ids(g) }); }
+    return [...out.values()];
+  }
+  // The units a group of what is selected would hold: { path: the groups it would be in, keys }, or null when there
+  // are fewer than two or they are a group already. A group some of which is selected goes in as a whole.
+  function unitsFor(doc, sel, G0) {
+    const S = chosen(doc, sel);
+    if (S.length < 2) return null;
+    const paths = S.map(G0.path);
+    let k = 0;
+    while (paths.every(p => k < p.length && p[k] === paths[0][k])) k++;
+    const path = paths[0].slice(0, k), keys = new Set(S.map((it, i) => unitKey(it, paths[i], k)));
+    if (keys.size < 2 || Math.max(...paths.map(p => p.length)) >= GROUPS_DEEP) return null;
+    if (k && doc.items.every(it => { const p = G0.path(it); return it.locked || p[k - 1] !== path[k - 1] || keys.has(unitKey(it, p, k)); })) return null;
+    return { path, keys };
+  }
+  const canGroup = (doc, sel) => !!unitsFor(doc, sel, groupsOf(doc.items));
+  // Groups what is selected. Returns the ids of the group's items (not the locked ones), or null: nothing to group.
+  function group(doc, sel) {
+    const G0 = groupsOf(doc.items), u = unitsFor(doc, sel, G0), k = u && u.path.length;
+    if (!u) return null;
+    const id = SE.uid('g'), ids = [];
+    for (const [it, p] of doc.items.map(i => [i, G0.path(i)])) {
+      if (!u.keys.has(unitKey(it, p, k))) continue;
+      it.grp = p.slice(0, k).concat([id], p.slice(k));
+      if (!it.locked) ids.push(it.id);
+    }
+    tidyGroups(doc.items);
+    return ids;
+  }
+  // The groups that ungrouping takes apart: those selected whole, else the one what is selected is inside of.
+  function groupsToOpen(doc, sel) {
+    const g = groupsIn(doc, sel), a = g.length ? null : groupAround(doc, sel);
+    return a ? [a] : g;
+  }
+  // Takes them apart, one level (the groups in them stay). Returns how many there were.
+  function ungroup(doc, sel) {
+    const gone = new Set(groupsToOpen(doc, sel).map(g => g.id));
+    if (!gone.size) return 0;
+    for (const it of doc.items) if (it.grp) setPath(it, it.grp.filter(g => !gone.has(g)));
+    tidyGroups(doc.items);
+    return gone.size;
+  }
+  // Copies of items (all of what was selected in doc) as they stand on their own: in the groups that were selected
+  // whole, not in one they were only some of.
+  function groupsKept(doc, sel, copies) {
+    const G0 = groupsOf(doc.items);
+    for (const it of copies) if (it.grp) setPath(it, G0.path(it).filter(g => G0.ids(g).every(i => sel.has(i))));
+    return copies;
+  }
+  // Copied items' groups under new ids: the copies are groups of their own.
+  function renewGroups(items) {
+    const as = new Map();
+    for (const it of items) if (it.grp) it.grp = it.grp.map(g => { if (!as.has(g)) as.set(g, SE.uid('g')); return as.get(g); });
+    return items;
+  }
+  // The groups a wire with these points is in: those that both what its one end is on and what its other end is on are
+  // in (so a wire drawn between two parts of a group belongs to it); [] when there are none.
+  function groupsAtEnds(doc, pts, stays) {
+    if (pts.length < 2 || !doc.items.some(i => i.grp)) return [];
+    const G0 = groupsOf(doc.items);
+    const at = (p, ok) => {
+      const on = doc.items.filter(i => (!ok || ok(i)) && (i.t === 'wire' ? i.pts.length >= 2 && i.pts !== pts && touchOf(i, p) : pinned(i) && pinsOf(doc, i).some(q => same(q, p))));
+      const parts = on.filter(i => i.t !== 'wire');
+      return (parts.length ? parts : on).map(G0.path);
+    };
+    let best = [];
+    const B = at(pts[pts.length - 1]);
+    for (const a of at(pts[0], stays)) for (const b of B) {
+      let k = 0;
+      while (k < a.length && k < b.length && a[k] === b[k]) k++;
+      if (k > best.length) best = a.slice(0, k);
+    }
+    return best;
+  }
+
   // ------------------------------------------------------------ geometry
   // Items with pins: parts, and drawings whose line ends met wires in the sheet (it.pins).
   const pinned = it => it.t === 'part' || (it.t === 'shape' && !!(it.pins && it.pins.length));
@@ -203,6 +373,125 @@
       case 'text': return [it.x, it.y - 1, it.x + 1, it.y];   // refined by the page from the drawn text
       default: return null;
     }
+  }
+
+  // ------------------------------------------------------------ what is drawn over what
+  // Items are drawn level by level, and within a level in the order of the drawing's list. An item's level is its
+  // type's (boxes under wires, wires under parts, texts on top), or its own (it.z) once it was brought forward or sent
+  // back: then it is on the level of what it was put next to. So only what was moved says anything, what is drawn
+  // later goes where its type goes, and an editor from before this draws each item on its type's level.
+  const LEVEL = { image: 0, box: 0, wire: 1, part: 2, shape: 2, arrow: 3, text: 4 };
+  const levelOf = it => (Number.isFinite(it.z) ? it.z : LEVEL[it.t]);
+  // The items in the order they are drawn, the lowest first.
+  const drawOrder = items => items.slice().sort((a, b) => levelOf(a) - levelOf(b));
+  // Puts the items ids (a Set) into the order with: 'front', 'back', or one step 'up' or 'down': past the next thing
+  // over (under) one of them that it overlaps (over(a, b): do they?), a group of which none is in ids as a whole.
+  // Returns whether anything changed.
+  function restack(doc, ids, to, over) {
+    const L = drawOrder(doc.items), mine = i => ids.has(i.id), sel = L.filter(mine);
+    if (!sel.length) return false;
+    let next;
+    if (to === 'front') next = L.filter(i => !mine(i)).concat(sel);
+    else if (to === 'back') next = sel.concat(L.filter(i => !mine(i)));
+    else {
+      // down: as up, in the order from the top
+      const A = to === 'up' ? L : L.slice().reverse();
+      const j = A.findIndex((x, k) => !mine(x) && A.some((s, m) => m < k && mine(s) && over(s, x)));
+      if (j < 0) return false;
+      const { path } = groupsOf(doc.items);
+      const taken = new Set([].concat(...sel.map(path))), g = path(A[j]).find(x => !taken.has(x));
+      let end = j;
+      if (g != null) for (let k = j + 1; k < A.length; k++) {
+        // as far as the group's things are overlapped, and nothing else that is comes between
+        const x = A[k];
+        if (mine(x) || !A.some((s, m) => m < k && mine(s) && over(s, x))) continue;
+        // (nor past where one of them goes by its type, on its way back there: a wire between a group's box and its text)
+        if (!path(x).includes(g) || sel.some(s => (levelOf(s) - LEVEL[s.t]) * (LEVEL[s.t] - levelOf(x)) > 0)) break;
+        end = k;
+      }
+      const low = A.filter((x, k) => k < end && mine(x));
+      next = A.slice(0, end + 1).filter(x => !low.includes(x)).concat(low, A.slice(end + 1));
+      if (to === 'down') next.reverse();
+    }
+    if (next.every((x, i) => x === L[i])) return false;
+    // each moved item right after what is now under it (the lowest right before what is over it), on its level
+    const put = (it, by, after) => {
+      const lv = levelOf(by);
+      doc.items.splice(doc.items.indexOf(it), 1);
+      doc.items.splice(doc.items.indexOf(by) + (after ? 1 : 0), 0, it);
+      if (lv === LEVEL[it.t]) delete it.z; else it.z = lv;
+    };
+    const first = next.findIndex(x => !mine(x));
+    if (first < 0) return false;                     // all of the drawing: nothing to be over or under
+    for (let i = first - 1; i >= 0; i--) put(next[i], next[i + 1], false);
+    for (let i = first + 1; i < next.length; i++) if (mine(next[i])) put(next[i], next[i - 1], true);
+    // one that is over and under the same things on its type's level (of those it overlaps; at the front and the back,
+    // of all) goes there again: nothing left to say
+    for (const s of sel) if (s.z != null) {
+      const N = LEVEL[s.t], D = drawOrder(doc.items), k = D.indexOf(s);
+      const met = x => x !== s && (to === 'front' || to === 'back' || over(s, x)), U = D.slice(0, k).filter(met), O = D.slice(k + 1).filter(met);
+      if (U.some(x => levelOf(x) > N) || O.some(x => levelOf(x) < N)) continue;
+      const u = U.filter(x => levelOf(x) === N).pop(), o = O.find(x => levelOf(x) === N), at = doc.items.indexOf(s);
+      doc.items.splice(at, 1);
+      doc.items.splice(u ? doc.items.indexOf(u) + 1 : o ? doc.items.indexOf(o) : at, 0, s);
+      delete s.z;
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------ basic shapes
+  // A basic shape is a box with another outline (it.form; none: a rectangle, its corners rounded by rx): it has a
+  // box's text, line, fill and dashes, and an editor from before shapes draws the box. it.keep: its corners size it in
+  // proportion (a square, a circle). A triangle points up, and by it.r quarter turns clockwise from there.
+  // Sizes in grid steps: about a part's, 8 mm (even, so that the middle is on the grid).
+  const SHAPES = [
+    { id: 'square', name: 'Square', words: 'box', w: 6, h: 6, keep: true },
+    { id: 'rectangle', name: 'Rectangle', words: 'box block', w: 10, h: 6 },
+    { id: 'rounded', name: 'Rounded rectangle', words: 'box block', w: 10, h: 6, rx: 1.5 },
+    { id: 'circle', name: 'Circle', words: 'round ring', w: 6, h: 6, form: 'ellipse', keep: true },
+    { id: 'ellipse', name: 'Ellipse', words: 'oval circle', w: 10, h: 6, form: 'ellipse' },
+    { id: 'triangle', name: 'Triangle', words: '', w: 6, h: 6, form: 'triangle' },
+    { id: 'diamond', name: 'Diamond', words: 'rhombus decision', w: 6, h: 6, form: 'diamond' },
+  ];
+  // The shape in the box from a to b (grid points; even: as wide as high), or at its usual size with its middle at a.
+  // r: quarter turns.
+  function shapeItem(id, a, b, r, even) {
+    const S = SHAPES.find(s => s.id === id), t = ((r || 0) % 4 + 4) % 4;
+    if (!S) return null;
+    let [w, h] = t % 2 ? [S.h, S.w] : [S.w, S.h], x = a[0] - w / 2, y = a[1] - h / 2;
+    if (b && !SE.same(a, b)) {
+      w = Math.max(1, Math.abs(b[0] - a[0])); h = Math.max(1, Math.abs(b[1] - a[1]));
+      if (S.keep || even) w = h = Math.max(w, h);
+      x = b[0] < a[0] ? a[0] - w : a[0]; y = b[1] < a[1] ? a[1] - h : a[1];
+    }
+    const it = { t: 'box', x, y, w, h, stroke: '@line', fill: 'none' };
+    if (S.form) it.form = S.form;
+    if (S.rx) it.rx = S.rx;
+    if (S.keep) it.keep = true;
+    if (S.form === 'triangle' && t) it.r = t;
+    return it;
+  }
+  const quarter = it => ((Math.round(it.r || 0) % 4) + 4) % 4;
+  // The corners of a triangle or a diamond (grid); null: a rectangle or an ellipse.
+  function corners(it) {
+    const { x, y, w, h } = it, X = x + w, Y = y + h, mx = x + w / 2, my = y + h / 2;
+    if (it.form === 'diamond') return [[mx, y], [X, my], [mx, Y], [x, my]];
+    if (it.form !== 'triangle') return null;
+    return [[[mx, y], [X, Y], [x, Y]], [[X, my], [x, Y], [x, y]], [[mx, Y], [x, y], [X, y]], [[x, my], [X, y], [X, Y]]][quarter(it)];
+  }
+  // Is the point (grid) inside the outline of a box?
+  function inBox(it, p) {
+    if (!(p[0] > it.x && p[0] < it.x + it.w && p[1] > it.y && p[1] < it.y + it.h)) return false;
+    if (it.form === 'ellipse') return Math.hypot((p[0] - it.x) / it.w * 2 - 1, (p[1] - it.y) / it.h * 2 - 1) < 1;
+    const c = corners(it);
+    if (!c) return true;
+    const s = c.map((a, i) => { const b = c[(i + 1) % c.length]; return Math.sign((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])); });
+    return s.every(v => v > 0) || s.every(v => v < 0);
+  }
+  // The middle of a box's text (grid): the box's, in a triangle nearer its wide side, where there is room.
+  function boxMid(it) {
+    const at = it.form === 'triangle' ? [[0.5, 0.65], [0.35, 0.5], [0.5, 0.35], [0.65, 0.5]][quarter(it)] : [0.5, 0.5];
+    return [it.x + it.w * at[0], it.y + it.h * at[1]];
   }
 
   // ------------------------------------------------------------ wires
@@ -2340,6 +2629,17 @@
         const id = k === 0 ? b.id : ((b.more || (b.more = []))[k] || (b.more[k] = SE.uid ? SE.uid('w') : b.id + '-' + k));
         const w = { t: 'wire', id, pts: best.r };
         if (b.style) { if (b.style.color) w.color = b.style.color; if (b.style.w) w.w = b.style.w; if (b.style.dash) w.dash = true; }
+        const gs = groupsAtEnds(doc, w.pts, i => !i.locked && !plan.moving.has(i.id));
+        if (gs.length) w.grp = gs;                     // between two things of a group: in the group
+        // not under what its ends' things were brought in front of
+        const bb = bboxOf(w.pts), up = doc.items.filter(i => i.z > LEVEL.wire && bbHit(bounds(doc, i) || [Infinity, Infinity, -Infinity, -Infinity], bb, 0));
+        if (up.length) {
+          // over the things near it that were brought forward and are under the topmost thing at its ends
+          const L = drawOrder(doc.items), ends = [w.pts[0], w.pts[w.pts.length - 1]];
+          const top = L.reduce((n, i, j) => (ends.some(p => (i.t === 'wire' ? i.pts.length >= 2 && touchOf(i, p) : pinned(i) && pinsOf(doc, i).some(q => same(q, p)))) ? j : n), -1);
+          const zs = up.filter(i => L.indexOf(i) < top).map(i => i.z);
+          if (zs.length) w.z = Math.max(...zs);
+        }
         doc.items.push(w);
         plan.added.push(w);
         wires.push({ pts: w.pts, net: b.net, bb: bboxOf(w.pts), fixed: true, bridge: true });
@@ -2388,6 +2688,10 @@
         const p1 = turnPoint([it.x, it.y], c, k), p2 = turnPoint([it.x + it.w, it.y + it.h], c, k);
         it.x = Math.min(p1[0], p2[0]); it.y = Math.min(p1[1], p2[1]);
         it.w = Math.abs(p2[0] - p1[0]); it.h = Math.abs(p2[1] - p1[1]);
+        if (it.form === 'triangle') {
+          const r = quarter(it), to = (k === 'h' ? 4 - r : k === 'v' ? 6 - r : r + 1) % 4;
+          if (to) it.r = to; else delete it.r;
+        }
         break;
       }
       case 'image': {     // logos and pictures keep their orientation: only their place turns
@@ -2423,5 +2727,8 @@
     FORMAT, VERSION, newDoc, migrate, cleanItems, cleanSymbols, byId, pinsOf, bounds, simplify, onSegment, moveEnd, moveSegment,
     junctions, looseEnds, missedEnds, freePins, pinOut, endsAt, translate, turnPoint, turnItem, pageRect, isH, isV,
     followPlan, followApply, followRestore, followCuts, netsOf, pathCost,
+    LEVEL, levelOf, drawOrder, restack,
+    SHAPES, shapeItem, corners, inBox, boxMid,
+    pickOf, pickInto, pickBand, groupAround, groupsIn, groupsToOpen, canGroup, group, ungroup, groupsKept, renewGroups, groupsAtEnds, tidyGroups,
   };
 })(typeof window !== 'undefined' ? (window.SE = window.SE || {}) : module.exports);

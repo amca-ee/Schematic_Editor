@@ -215,7 +215,7 @@ test('a drag turned twice on the way, of two parts and a wire whose held wiring 
   await page.mouse.up();
   const st = await page.evaluate(() => ({ hist: SE.ed.hist.length, d2: (({ x, y, r }) => [x, y, r])(SE.model.byId(SE.ed.doc, 'D2')), short: SE.ed.doc.items.filter(i => i.t === 'wire' && i.pts.length < 2).map(i => i.id) }));
   assert.deepEqual(errors, [], 'no error on the way');
-  assert.deepEqual(st, { hist: 1, d2: [84, 73, 2], short: [] });
+  assert.deepEqual(st, { hist: 1, d2: [82, 73, 2], short: [] });
   await page.keyboard.press('Control+z');
   assert.equal(await page.evaluate(() => JSON.stringify(SE.ed.doc)), before, 'undone: the drawing as it was');
   await close();
@@ -286,7 +286,7 @@ test('pasted and duplicated parts take a free name; Ctrl+D keeps the clipboard; 
   assert.deepEqual(back, [{ name: 'R_2', x: 10, y: 4 }]);
   await page.keyboard.press('Control+v');
   const again = await page.evaluate(() => SE.ed.selected().map(i => ({ name: i.name, x: i.x, y: i.y })));
-  assert.deepEqual(again, [{ name: 'R_5', x: 12, y: 6 }], 'a second paste comes beside it');
+  assert.deepEqual(again, [{ name: 'R_5', x: 16, y: 10 }], 'a second paste comes beside it, and not on a duplicate');
   assert.deepEqual(errors, []);
   await close();
 });

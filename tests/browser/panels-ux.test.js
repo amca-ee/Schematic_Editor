@@ -282,7 +282,7 @@ test('the right-click menu: Edit first on an item, paste or add a text on the em
   try {
     await circuit(page);
     await page.mouse.click(...await centre(page, 'R2'), { button: 'right' });
-    const items = () => page.evaluate(() => [...document.querySelectorAll('#menu button')].map(b => b.querySelector('span').textContent));
+    const items = () => page.evaluate(() => [...document.querySelectorAll('#menu button')].map(b => (b.querySelector('span') || { textContent: b.getAttribute('aria-label') }).textContent));
     assert.deepEqual((await items()).slice(0, 2), ['Edit name …', 'Edit value …']);
     assert.ok(!/Consolas|monospace/.test(await page.evaluate(() => getComputedStyle(document.querySelector('#menu kbd')).fontFamily)), 'shortcuts in the menu\'s font');
     await page.getByRole('menuitem', { name: 'Edit value' }).click();

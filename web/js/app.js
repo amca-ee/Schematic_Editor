@@ -509,7 +509,8 @@
   const CMDS = {
     new: cmdNew, open, save: () => save(false), saveAs: () => save(true), export: () => X.dialog(),
     undo: () => E.undo(), redo: () => E.redo(), rotate: () => E.turnSel(1), rotateBack: () => E.turnSel(-1), mirrorH: () => E.turnSel('h'), mirrorV: () => E.turnSel('v'),
-    lock: () => E.lockSel(), unlockAll: () => E.unlockAll(), copy: () => E.copySel(false), cut: () => E.copySel(true), paste: () => E.paste(),
+    lock: () => E.lockSel(), unlockAll: () => E.unlockAll(), group: () => E.groupSel(), ungroup: () => E.ungroupSel(), selAround: () => E.selectAround(),
+    toFront: () => E.restack('front'), forward: () => E.restack('up'), backward: () => E.restack('down'), toBack: () => E.restack('back'), copy: () => E.copySel(false), cut: () => E.copySel(true), paste: () => E.paste(),
     duplicate: () => E.duplicate(), selectAll: () => E.select(E.doc.items.map(i => i.id)),
     delete: () => E.deleteSel(), grid: () => E.toggleGrid(), fit: () => E.fit(), settings: () => UI.settingsDialog(), help: () => UI.help(),
     image: () => UI.pickImage(), library: libraryDialog, about,
@@ -537,6 +538,8 @@
     $('ver').addEventListener('click', about);
     E.on('cmd', A.run);
     E.on('menu', UI.menu);
+    let said = null;                                   // the editor's newest message in place of its last
+    E.on('toast', msg => { if (said) said.remove(); said = UI.toast(msg, 3500); });       // what the editor says (locked, grouped, nothing to group …)
     E.on('dirty', title);
     E.on('file', title);
     E.on('dropFile', dropped);

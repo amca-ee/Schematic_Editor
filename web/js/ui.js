@@ -37,8 +37,13 @@
   UI.toast = (msg, ms) => {
     const t = document.createElement('div');
     t.className = 'toast'; t.textContent = msg; t.setAttribute('role', 'status');
-    document.body.appendChild(t);
+    // one column at the bottom, the newest lowest, the ones still shown over it; the same words only once
+    let col = $('toasts');
+    if (!col) { col = document.createElement('div'); col.id = 'toasts'; document.body.appendChild(col); }
+    for (const o of [...col.children]) if (o.textContent === t.textContent) o.remove();
+    col.appendChild(t);
     setTimeout(() => t.remove(), ms || 2600);
+    return t;
   };
 
   // ------------------------------------------------------------ palette
@@ -137,6 +142,23 @@
       d.addEventListener('toggle', () => { if (d.open) fill(); });
       groups.appendChild(d);
     }
+    // Basic shapes: at the top; in a search after the symbols (Enter takes the first tile, and "tri" means a triac),
+    // unless a word of it is a shape's name
+    const shapes = M.SHAPES.filter(s => !q || wordsOf(q).every(w => (s.name + ' ' + s.words + ' basic shapes').toLowerCase().includes(w)));
+    const addShapes = () => {
+      if (!shapes.length) return;
+      const d = document.createElement('details');
+      d.className = 'grp'; d.dataset.g = 'Basic shapes';
+      d.open = !!q || open.has('Basic shapes') || first;
+      d.innerHTML = `<summary>Basic shapes <span class="hint">${shapes.length}</span></summary><div class="tiles${q ? ' named' : ''}">` + shapes.map(s => {
+        const it = M.shapeItem(s.id, [0, 0]), S = 11 * G;
+        return `<div class="tile${E.place && E.place.shape === s.id ? ' armed' : ''}" draggable="true" tabindex="-1" role="button" data-shape="${s.id}" title="${s.name}" aria-label="${s.name}"><svg viewBox="${[-S / 2, -S / 2, S, S].map(f).join(' ')}" xmlns="http://www.w3.org/2000/svg">${SE.render.box(M.newDoc(), Object.assign(it, { sw: 0.4 }), 'export')}</svg>${q ? `<span>${s.name}</span>` : ''}</div>`;
+      }).join('') + '</div>';
+      rove(d.querySelector('.tiles'));
+      groups.appendChild(d);
+    };
+    const named = !q || wordsOf(q).some(w => shapes.some(s => s.name.toLowerCase().split(' ').includes(w)));
+    if (named) addShapes();
     // symbols: every word of the search in the name, the extra words or the group; the best matches first, and their
     // names under them
     const by = new Map(), words = wordsOf(q), rank = new Map();
@@ -167,6 +189,7 @@
       d.addEventListener('toggle', () => { if (d.open) fill(); });
       groups.appendChild(d);
     }
+    if (!named) addShapes();
     // The sheet's drawings that are not symbols: lab equipment, waveforms and plots, hardware, energy icons, ladder
     // logic (built when a group is first opened)
     if (SE.drawings) for (const g of SE.drawings.GROUPS) {
@@ -233,11 +256,15 @@
     E.setTool('place', { logo, color });
     document.querySelectorAll('.tile').forEach(t => t.classList.toggle('armed', t.dataset.logo === v));
   }
+  function armShape(id) {
+    E.setTool('place', { shape: id, r: 0, m: false });
+    document.querySelectorAll('.tile').forEach(t => t.classList.toggle('armed', t.dataset.shape === id));
+  }
   E.on('tool', t => { if (t !== 'place') document.querySelectorAll('.tile.armed').forEach(n => n.classList.remove('armed')); });
-  // A tile: an example goes in at once; a symbol or a logo arms the placing tool.
+  // A tile: an example goes in at once; a symbol, a shape or a logo arms the placing tool.
   function arm(t) {
     if (t.dataset.ex) { E.insertExample(E.exampleById(t.dataset.ex)); return; }
-    if (t.dataset.logo) armLogo(t.dataset.logo); else armTile(t.dataset.sym);
+    if (t.dataset.shape) armShape(t.dataset.shape); else if (t.dataset.logo) armLogo(t.dataset.logo); else armTile(t.dataset.sym);
   }
 
   // ------------------------------------------------------------ colour picker
@@ -404,6 +431,12 @@
   };
   const ARRANGE = [['rotateBack', 'Rotate 90° anticlockwise (Shift+R or Shift+Ctrl+R)'], ['rotate', 'Rotate 90° clockwise (R or Ctrl+R)'], ['mirrorH', 'Mirror left–right (H)'],
     ['mirrorV', 'Mirror top–bottom (V)'], ['lock', 'Lock: it can no longer be clicked, moved or deleted (Ctrl+L; Ctrl+Shift+L unlocks)']];
+  // Over and under, as the menu has them
+  const STACK = [['toFront', 'Bring to front', 'Ctrl+Shift+]', '<path d="M3 1.5h10"/><path d="M8 14V5"/><path d="M4.5 8 8 4.5 11.5 8"/>'],
+    ['forward', 'Bring forward', 'Ctrl+]', '<path d="M8 13V3.5"/><path d="M4.5 7 8 3.5 11.5 7"/>'],
+    ['backward', 'Send backward', 'Ctrl+[', '<path d="M8 3v9.5"/><path d="M4.5 9 8 12.5 11.5 9"/>'],
+    ['toBack', 'Send to back', 'Ctrl+Shift+[', '<path d="M3 14.5h10"/><path d="M8 2v9"/><path d="M4.5 8 8 11.5 11.5 8"/>']];
+  const stackRow = () => `<div class="btns icons" role="toolbar" aria-label="Order">${STACK.map(([c, t, k, d]) => `<button type="button" class="ico" data-cmd="${c}" title="${t} (${k})" aria-label="${t}">${SVG(d)}</button>`).join('')}</div>`;
   const arrangeRow = () => `<div class="btns arrange" role="toolbar" aria-label="Arrange">${ARRANGE.map(([c, t]) => `<button type="button" class="ico" data-cmd="${c}" title="${esc(t)}" aria-label="${esc(t.replace(/ \(.*$/, '').replace(/:.*$/, ''))}">${ICON[c]}</button>`).join('')}</div>`;
   // A number field with its unit after it.
   const unit = u => ` <span class="unit">${u}</span>`;
@@ -422,7 +455,7 @@
     return { name: `e.g. ${kind}_1`, value };
   }
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const NOUNS = { part: ['part', 'parts'], wire: ['wire', 'wires'], arrow: ['arrow', 'arrows'], text: ['text', 'texts'], box: ['box', 'boxes'], image: ['picture', 'pictures'], shape: ['graphic', 'graphics'] };
+  const NOUNS = { part: ['part', 'parts'], wire: ['wire', 'wires'], arrow: ['arrow', 'arrows'], text: ['text', 'texts'], box: ['box', 'boxes'], basic: ['shape', 'shapes'], image: ['picture', 'pictures'], shape: ['graphic', 'graphics'] };
 
   function docPanel() {
     const d = E.doc, pg = d.page, sc = SE.schemes.scheme(d);
@@ -465,6 +498,9 @@
     return s;
   }
 
+  // What a box is called: by its outline, and its proportions kept (a circle, a square)
+  const FORMS = [['', 'Rectangle'], ['ellipse', 'Circle, ellipse'], ['triangle', 'Triangle'], ['diamond', 'Diamond']];
+  const boxName = i => i.form === 'ellipse' ? (Math.abs(i.w - i.h) < 1e-6 ? 'Circle' : 'Ellipse') : i.form === 'triangle' ? 'Triangle' : i.form === 'diamond' ? 'Diamond' : i.keep && Math.abs(i.w - i.h) < 1e-6 ? 'Square' : 'Box';
   const KIND = { part: 'Part', wire: 'Wire', arrow: 'Arrow', text: 'Text', box: 'Box', image: 'Picture', shape: 'Graphic' };
   // A picture: an image with no logo, or with a later version's logo and a file (drawn as that file here, so its
   // colour does nothing); only a logo takes a colour
@@ -479,17 +515,26 @@
       // a logo this editor has (one of SE.LOGOS's own, never 'constructor' and the like); another one (a later
       // version's) is a picture it cannot draw
       const logo = it.t === 'image' && typeof it.logo === 'string' && Object.prototype.hasOwnProperty.call(SE.LOGOS, it.logo) ? SE.LOGOS[it.logo] : null;
-      s = `<h3>${esc(logo ? logo.name || 'Logo' : KIND[it.t])}</h3>`;
+      s = `<h3>${esc(logo ? logo.name || 'Logo' : it.t === 'box' ? boxName(it) : KIND[it.t])}</h3>`;
       if (it.t === 'part' && E.doc.symbols[it.sym]) s += `<p class="sub">${esc(E.doc.symbols[it.sym].name)}</p>`;
       else if (it.t === 'shape' && it.name) s += `<p class="sub">${esc(it.name)}</p>`;
       else if (logo) s += '<p class="sub">Amca logo</p>';
       else if (it.t === 'image' && it.logo && !it.src) s += '<p class="sub">A logo of a later version of the editor: not drawn here</p>';
     } else {
       // (all of it: on two lines when it needs them, never between a number and its noun, and in its tooltip)
-      const count = Object.keys(NOUNS).map(k => [k, items.filter(i => i.t === k).length]).filter(x => x[1]);
+      const noun = i => i.t === 'box' && boxName(i) !== 'Box' ? 'basic' : i.t;
+      const count = Object.keys(NOUNS).map(k => [k, items.filter(i => noun(i) === k).length]).filter(x => x[1]);
       const kinds = count.map(([k, n]) => plural(n, ...NOUNS[k]));
-      s = `<h3>${items.length} items</h3><p class="sub kinds" title="${esc(kinds.join(', '))}">${kinds.map(x => `<span>${esc(x)}</span>`).join(', ')}</p>`;
+      const gs = M.groupsIn(E.doc, E.sel), whole = gs.length === 1 && gs[0].ids.length === items.length;
+      s = `<h3>${whole ? 'Group' : `${items.length} items`}</h3><p class="sub kinds" title="${esc(kinds.join(', '))}">${kinds.map(x => `<span>${esc(x)}</span>`).join(', ')}</p>`;
     }
+    // groups: into one, or apart; for something in one, the way back to all of it
+    const can = E.canGroup(), open = E.canUngroup(), around = !!M.groupAround(E.doc, E.sel);
+    if (can || (open && !around)) {
+      s += '<div class="btns">' + (can ? '<button type="button" data-cmd="group" title="It is clicked, moved and copied as one (Ctrl+G)">Group</button>' : '')
+        + (open && !around ? '<button type="button" data-cmd="ungroup" title="Ctrl+Shift+G">Ungroup</button>' : '') + '</div>';
+    }
+    if (around) s += '<p class="hint">In a group. <button type="button" class="link" data-cmd="selAround" title="Esc">Select the group</button></p>';
     if (one && it.t === 'part') {
       const ph = partHints(it);
       s += '<h4>Label</h4>';
@@ -535,9 +580,17 @@
       s += '<p class="hint">Drag the corner handle to resize (Shift: free proportions).</p>';
     }
     // turns, mirrors and the lock, for parts and graphics
-    if (types.has('part') || types.has('shape')) s += '<h4>Arrange</h4>' + arrangeRow();
+    if (types.has('part') || types.has('shape') || items.some(i => i.form === 'triangle')) s += '<h4>Arrange</h4>' + arrangeRow() + stackRow();
+    else s += '<h4>Arrange</h4>' + stackRow();
     let ap = '';                         // colours, size and lines: under Appearance
     if (t === 'box') {
+      const form = items.every(i => (i.form || '') === (it.form || '')) ? it.form || '' : null;
+      ap += row('Shape', sel('box.form', form == null ? '*' : form, (form == null ? [['*', 'Several']] : FORMS.some(x => x[0] === form) ? [] : [[form, 'Rectangle (a later version\'s shape)']]).concat(FORMS)));
+      if (one) {
+        ap += row('Width', `<input type="number" data-k="box.w" value="${+(it.w * G).toFixed(1)}" step="0.5" min="0.5">` + unit('mm'));
+        ap += row('Height', `<input type="number" data-k="box.h" value="${+(it.h * G).toFixed(1)}" step="0.5" min="0.5">` + unit('mm'));
+      }
+      ap += chk('box.keep', items.every(i => i.keep), 'Keep the proportions');
       ap += row('Line', colorRow('stroke', it.stroke || '@line', { none: true, roles: ROLES_FOR.line, label: 'Line colour' }));
       ap += row('Fill', colorRow('fill', it.fill || 'none', { none: true, noneTitle: 'None (transparent)', roles: ROLES_FOR.fill, label: 'Fill colour' }));
     }
@@ -567,7 +620,7 @@
         ap += row('', colorRow('labelColor', lc, { roles: ROLES_FOR.line, label: 'Label colour' }));
       }
     }
-    if (t === 'box') ap += row('Corners', num('rx', it.rx || 0, 0.25, 0) + unit('mm'));
+    if (t === 'box' && items.every(i => !i.form)) ap += row('Corners', num('rx', it.rx || 0, 0.25, 0) + unit('mm'));
     // size: the sheet's standard size, or larger / smaller (the corners of the selection, or here)
     const sized = items.filter(i => i.t === 'part' || i.t === 'shape');
     if (sized.length) {
@@ -669,6 +722,17 @@
     E.redoStack = v.redo;
     if (E.dirty !== v.dirty) { E.dirty = v.dirty; E.emit('dirty'); }
   }
+  // A size from the panel, the panel kept as it is; a wire this makes in a group selected whole is selected with it, one
+  // it leaves without a length is gone: the heading says so.
+  function sizeHere(s) {
+    const n = E.selected().length;
+    editing = true;
+    try { E.sizeSel(s, true); } finally { editing = false; }
+    if (E.selected().length === n) return;
+    const t = document.createElement('div');
+    t.innerHTML = itemPanel(E.selected());
+    for (const q of ['h3', '.sub']) { const o = $('props').querySelector(q), nw = t.querySelector(q); if (o) o.replaceWith(nw || ''); }
+  }
   function setVal(key, v, input) {
     fieldStep(input);
     const items = E.selected();
@@ -693,6 +757,19 @@
           continue;
         }
         if (key === 'img.keep') { it.free = !v; continue; }
+        if (key.startsWith('box.')) {
+          if (it.t !== 'box') continue;
+          if (key === 'box.form') { if (v === '*') continue; if (v) it.form = v; else delete it.form; }
+          else if (key === 'box.keep') { if (v) it.keep = true; else delete it.keep; }
+          else if (+v > 0) {
+            const g = +(+v / G).toFixed(3), [a, b] = key === 'box.w' ? ['w', 'h'] : ['h', 'w'], rs = visit ? visit.ratios = visit.ratios || new Map() : new Map();
+            // (the ratio it had when the field got the keys: each digit typed rounds the sides)
+            if (!rs.has(it.id)) rs.set(it.id, it[b] / it[a]);
+            const ratio = rs.get(it.id);
+            it[a] = g; if (it.keep && ratio > 0 && ratio < Infinity) it[b] = +(g * ratio).toFixed(3);
+          }
+          continue;
+        }
         if (key === 'opacity') { if (it.t === 'image') it.opacity = v === '' || +v >= 100 ? undefined : Math.max(0.1, +v / 100); continue; }
         // a part's label as the part: its colour, and it follows the part's colour from then on
         if (key === 'labelSame') { if (it.t === 'part') { if (it.color && it.color !== '@line') it.labelColor = it.color; else delete it.labelColor; } continue; }
@@ -710,8 +787,7 @@
     }
     if (key === 'size') {
       if (v === '' || !(+v > 0)) return;
-      editing = true;
-      try { E.sizeSel(+v / 100, true); } finally { editing = false; }
+      sizeHere(+v / 100);
       return;
     }
     editing = true;
@@ -781,6 +857,12 @@
       if (!fontThere(v)) UI.toast(`"${v}" does not seem to be installed; text falls back to sans-serif.`, 4000);
     }
     setVal(key, v, n);
+    // a width or a height with the proportions kept: the other field and the heading say what it is now
+    if (/^(box|img)\.[wh]$/.test(key)) {
+      const it = E.selected()[0], k = key.endsWith('w') ? 'h' : 'w', o = $('props').querySelector(`[data-k="${key.slice(0, 4)}${k}"]`), h3 = $('props').querySelector('h3');
+      if (it && o) o.value = +(it[k] * G).toFixed(1);
+      if (it && h3 && it.t === 'box') h3.textContent = boxName(it);
+    }
     if (n.tagName === 'SELECT' || n.type === 'checkbox') renderProps();
   }
   // An arrow key in the Size field left empty because the selection's sizes differ: each part and drawing one step of
@@ -798,8 +880,7 @@
     const to = new Map(items.map(it => [it, +(next(+((it.s || 1) * 100).toFixed(6)) / 100).toFixed(6)]));
     if (!items.some(it => Math.abs(to.get(it) - (it.s || 1)) > 1e-9)) return;
     fieldStep(n);
-    editing = true;
-    try { E.sizeSel(it => to.get(it), true); } finally { editing = false; }
+    sizeHere(it => to.get(it));
     showSizes(n);
   }
   // The Size field as the panel shows it: the selection's size, or empty when their sizes differ.
@@ -952,18 +1033,18 @@
   // the clipboard; on the empty drawing: paste or add a text there, the view and the grid. at: the drawing's point
   // (grid) where it was opened.
   let menuAt = null;
-  UI.menu = ({ x, y, lockedId }) => {
+  UI.menu = ({ x, y, lockedId, keys }) => {
     const m = document.getElementById('menu');
     forget(m);                         // the zoom menu's opener, if it was open: this one has none
-    const n = E.sel.size, nl = E.lockedCount(), one = n === 1 ? E.selected()[0] : null;
+    const n = E.selected().length, nl = E.lockedCount(), one = n === 1 ? E.selected()[0] : null;
     // (an entry's command may hold an item's id, from the drawing: escaped)
     const it = (cmd, label, key, on = true) => `<button type="button" role="menuitem" data-m="${esc(cmd)}"${on ? '' : ' disabled'}><span>${label}</span><kbd>${key}</kbd></button>`;
     const svg = $('canvas'), ctm = svg.getScreenCTM();
     menuAt = null;
     if (ctm) { const p = new DOMPoint(x, y).matrixTransform(ctm.inverse()); menuAt = [p.x / G, p.y / G]; }
-    const clip = !!localStorage.getItem('se:clip');
+    const clip = !!(localStorage.getItem('se:clip') || E.clip);
     let s = '';
-    if (lockedId) s += it('unlock:' + lockedId, 'Unlock this', '') + '<hr>';
+    if (lockedId) s += it('unlock:' + lockedId, E.lockedWith(lockedId).length > 1 ? 'Unlock this group' : 'Unlock this', '') + '<hr>';
     if (one) {
       if (one.t === 'part') s += it('editName', 'Edit name …', 'F2') + it('editValue', 'Edit value …', '');
       else if (one.t === 'arrow') s += it('editLabel', 'Edit label …', 'F2');
@@ -974,12 +1055,19 @@
     if (n) {
       s += it('rotate', 'Rotate clockwise', 'R') + it('rotateBack', 'Rotate anticlockwise', 'Shift+R');
       s += it('mirrorH', 'Mirror horizontally', 'H') + it('mirrorV', 'Mirror vertically', 'V') + '<hr>';
+      const around = !!M.groupAround(E.doc, E.sel);
+      if (n > 1 && (E.canGroup() || !E.canUngroup())) s += it('group', 'Group', 'Ctrl+G', E.canGroup());
+      if (around) s += it('selAround', 'Select the group', 'Esc');
+      if (E.canUngroup()) s += it('ungroup', 'Ungroup', 'Ctrl+Shift+G');
       s += it('lock', n > 1 ? `Lock ${n} items` : 'Lock', 'Ctrl+L') + '<hr>';
+      // over and under: one row of icons, or the menu gets so tall that it covers what it was opened on
+      s += '<div class="row" role="group" aria-label="Order"><span>Order</span>' + STACK.map(([c, t, k, d]) =>
+        `<button type="button" role="menuitem" data-m="${c}" title="${t} (${k})" aria-label="${t}">${SVG(d)}</button>`).join('') + '</div><hr>';
       s += it('copy', 'Copy', 'Ctrl+C') + it('cut', 'Cut', 'Ctrl+X') + it('duplicate', 'Duplicate', 'Ctrl+D');
-      s += it('paste', 'Paste', 'Ctrl+V', clip);
+      s += it(menuAt && !keys ? 'pasteHere' : 'paste', 'Paste', 'Ctrl+V', clip);      // from the keys nobody pointed at a place
       s += it('delete', 'Delete', 'Del');
     } else {
-      s += it(menuAt ? 'pasteHere' : 'paste', menuAt ? 'Paste here' : 'Paste', 'Ctrl+V', clip);
+      s += it(menuAt && !keys ? 'pasteHere' : 'paste', menuAt && !keys ? 'Paste here' : 'Paste', 'Ctrl+V', clip);
       if (menuAt) s += it('textHere', 'Add text here', 'T');
       s += '<hr>' + it('fit', 'Zoom to the drawing', 'F') + it('fitPage', 'Whole page', 'Shift+F');
       s += `<button type="button" role="menuitemcheckbox" aria-checked="${!!E.grid}" data-m="grid"><span>Show grid</span><kbd>#</kbd></button>`;
@@ -1004,22 +1092,11 @@
       x = Math.min(Math.max(Math.min(p.x, q.x), r.left + 4), r.right - 40);
       y = Math.min(Math.max(Math.max(p.y, q.y) + 4, r.top + 4), r.bottom - 20);
     }
-    UI.menu({ x, y, lockedId: null });
+    UI.menu({ x, y, lockedId: null, keys: true });
   }
   UI.menuFromKeys = menuFromKeys;
-  // Paste with the middle of what is pasted where the menu was opened (one undo step, as a paste).
-  function pasteHere(at) {
-    const before = E.doc.items.length;
-    E.paste();
-    const added = E.doc.items.slice(before);
-    if (!added.length || !at) return;
-    let b = null;
-    for (const it of added) b = SE.union(b, M.bounds(E.doc, it));
-    if (!b) return;
-    const d = [Math.round(at[0] - (b[0] + b[2]) / 2), Math.round(at[1] - (b[1] + b[3]) / 2)];
-    for (const it of added) M.translate(it, d);
-    E.changed('paste'); E.select(added.map(i => i.id));
-  }
+  // Paste with the middle of what is pasted where the menu was opened.
+  function pasteHere(at) { E.paste(at && [at[0] * G, at[1] * G]); }
   // A menu entry of its own (not a command of the app).
   function menuDo(c, at) {
     const one = E.selected()[0];
@@ -1079,7 +1156,10 @@
       if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); closeMenu(true); }
       else if (ev.key === 'ArrowDown') { ev.preventDefault(); bs[(i + 1) % bs.length].focus(); }
       else if (ev.key === 'ArrowUp') { ev.preventDefault(); bs[(i - 1 + bs.length) % bs.length].focus(); }
-      else if (ev.key === 'Home' || ev.key === 'End') { ev.preventDefault(); bs[ev.key === 'Home' ? 0 : bs.length - 1].focus(); }
+      else if ((ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') && i >= 0 && bs[i].closest('.row')) {
+        const row = bs.filter(b => b.closest('.row')), k = row.indexOf(bs[i]) + (ev.key === 'ArrowRight' ? 1 : -1);
+        ev.preventDefault(); row[(k + row.length) % row.length].focus();
+      } else if (ev.key === 'Home' || ev.key === 'End') { ev.preventDefault(); bs[ev.key === 'Home' ? 0 : bs.length - 1].focus(); }
       ev.stopPropagation();
     });
     document.addEventListener('pointerdown', ev => { if (!ev.target.closest('#menu')) closeMenu(); }, true);
@@ -1115,11 +1195,12 @@
       [K('A'), 'Arrow: drag from the tail to the head, then type its label. Its colour is in its properties.'],
       [K('T'), 'Text: click and type, <kbd>Enter</kbd> ends it.'],
       [K('B'), 'Box (a gate driver, a controller): drag it. It comes as a plain black frame without a fill; for the sheet\'s look tick Dashed and pick a Fill in its properties.'],
-      [K('Esc'), 'Ends the wire being drawn at its last click and keeps it (with only its start clicked there is none); the Wire tool stays. Cancels a drag: what moved goes back, a wire dragged from a pin or an arrow being drawn is dropped. Else back to Select (a symbol being placed is not placed), then lets go of the selection. In an edit box: leaves the text as it was.'],
+      [K('Esc'), 'Ends the wire being drawn at its last click and keeps it (with only its start clicked there is none); the Wire tool stays. Cancels a drag: what moved goes back, a wire dragged from a pin or an arrow being drawn is dropped. Else back to Select (a symbol being placed is not placed), then from a part in a group to the group, then lets go of the selection. In an edit box: leaves the text as it was.'],
+      ['Basic shapes', 'Square, rectangle, circle, ellipse, triangle and diamond, in the palette: click one, then click where it goes, or drag its size (<kbd>Shift</kbd>: as wide as high). A corner sizes it later; a double-click inside types its text. Fill, line and shape are in its properties.'],
       ['Palette', 'Click a symbol, then click where it goes (<kbd>Shift</kbd>+click keeps placing); or drag it in. ' + K('Ctrl+F') + ' or <kbd>/</kbd> searches the symbols; <kbd>Enter</kbd> there (or on a symbol) picks one, <kbd>Enter</kbd> again places it in the middle of the view.'],
     ])}</section>
     <section><h4 id="help-edit">Edit</h4>${keyRows([
-      [K('Ctrl+C', 'X', 'V', 'D'), 'Copy, cut, paste, duplicate. Copies take the next free name (R_2 → R_3); what was cut pastes back where it was.'],
+      [K('Ctrl+C', 'X', 'V', 'D'), 'Copy, cut, paste, duplicate. Paste puts it where the mouse is on the drawing (with the mouse where it was at the copy: beside it; what was cut: back where it was). Copies take the next free name (R_2 → R_3).'],
       [K('Ctrl+A'), 'Select all.'],
       ['<span class="k"><kbd>Shift</kbd>+click</span>', 'Add to the selection; while placing: keep placing.'],
       [K('Del'), 'Delete the selection (or <kbd>Backspace</kbd>).'],
@@ -1132,6 +1213,8 @@
       [K('Shift+R') + ' ' + K('Shift+Ctrl+R'), 'Rotate 90° anticlockwise.'],
       [K('H', 'V'), 'Mirror horizontally, vertically (also while placing or dragging).'],
       [K('Ctrl+L'), 'Lock the selection: it can no longer be clicked, moved, turned or deleted, and its wires no longer stretch; its pins still take new wires. ' + K('Ctrl+Shift+L') + ' unlocks everything; right-click a locked item to unlock just it.'],
+      [K('Ctrl+G'), 'Group the selection: a click then takes all of it, and it moves, turns, copies and deletes as one. Click a part of it again to select that part alone (<kbd>Esc</kbd>: back to the group). A wire drawn between two parts of a group joins it. ' + K('Ctrl+Shift+G') + ' ungroups.'],
+      [K('Ctrl+]') + ' ' + K('Ctrl+['), 'Bring the selection forward, send it backward: past the next thing it overlaps. ' + K('Ctrl+Shift+]') + ' to the front, ' + K('Ctrl+Shift+[') + ' to the back.'],
       ['Arrows', 'Move the selection one grid step; <kbd>Alt</kbd>-drag moves in quarter steps.'],
       ['Corners', 'Drag a corner of a selected part to make it larger or smaller (quarter steps; <kbd>Shift</kbd>: 1 % steps), or type its Size (%); Standard size puts it back. Lines keep their width.'],
     ])}</section>
@@ -1264,7 +1347,7 @@
     }, { passive: false });
     $('search').addEventListener('input', buildPalette);
     $('search').addEventListener('keydown', ev => {
-      if (ev.key === 'Enter') { const t = $('groups').querySelector('.tile[data-sym]') || $('groups').querySelector('.tile'); if (t) arm(t); $('canvas').focus(); }
+      if (ev.key === 'Enter') { const t = $('groups').querySelector('.tile[data-sym], .tile[data-shape]') || $('groups').querySelector('.tile'); if (t) arm(t); $('canvas').focus(); }
       if (ev.key === 'Escape') { $('search').value = ''; buildPalette(); $('canvas').focus(); }
     });
     const groups = $('groups');
@@ -1279,6 +1362,7 @@
       const t = ev.target.closest('.tile');
       if (!t) return;
       if (t.dataset.logo) { ev.dataTransfer.setData('text/x-logo', t.dataset.logo); ev.dataTransfer.effectAllowed = 'copy'; return; }
+      if (t.dataset.shape) { ev.dataTransfer.setData('text/x-shape', t.dataset.shape); ev.dataTransfer.effectAllowed = 'copy'; return; }
       if (t.dataset.ex) { ev.dataTransfer.setData('text/x-example', t.dataset.ex); ev.dataTransfer.effectAllowed = 'copy'; return; }
       ev.dataTransfer.setData('text/x-symbol', t.dataset.sym);
       ev.dataTransfer.effectAllowed = 'copy';
@@ -1379,6 +1463,14 @@
       const n = E.sel.size, placing = E.tool === 'place' && E.place && !E.place.logo;
       for (const c of ['rotateBack', 'rotate', 'mirrorH', 'mirrorV']) set(c, n > 0 || !!placing);
       set('lock', n > 0);
+      // Group, or Ungroup in its place when what is selected is a group (or in one) and nothing is left to group
+      const can = E.canGroup(), open = !can && E.canUngroup(), g = btn('group'), u = btn('ungroup');
+      set('group', can);
+      if (g && u && u.hidden === open) {
+        const had = document.activeElement === g || document.activeElement === u;
+        g.hidden = open; u.hidden = !open;
+        if (had) (open ? u : can ? g : $('canvas')).focus({ preventScroll: true });       // the keys stay where they were
+      }
       set('delete', n > 0);
     };
     const later = () => { if (!queued) { queued = true; requestAnimationFrame(sync); } };

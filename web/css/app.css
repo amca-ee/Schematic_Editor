@@ -148,6 +148,9 @@ textarea.inplace { position: absolute; z-index: 5; margin: 0; padding: 0 2px; mi
 #drawing [data-id] { cursor: move; }
 #canvas.tool-wire [data-id], #canvas.tool-voltage [data-id], #canvas.tool-current [data-id], #canvas.tool-arrow [data-id] { cursor: crosshair; }
 #overlay .selbox { fill: none; stroke: var(--sel); stroke-dasharray: 0.6 0.4; }
+/* a group selected whole: one frame round it; the group round what is selected in it: a quiet one */
+#overlay .groupbox { fill: none; stroke: var(--sel); }
+#overlay .groupbox.around { opacity: .55; stroke-dasharray: none; }
 #overlay .selwire { fill: none; stroke: var(--sel); opacity: .45; stroke-linecap: round; stroke-linejoin: round; }
 #overlay .handle { fill: #ffffff; stroke: var(--sel); cursor: pointer; }
 #overlay .seghandle { fill: var(--sel); opacity: .7; cursor: move; }
@@ -207,8 +210,8 @@ p.latex { margin: 2px 0 6px; }
 .chk { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
 .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 /* the item's turns, mirrors and lock: one row of the toolbar's icons */
-.btns.arrange { gap: 2px; margin-top: 4px; }
-.btns.arrange button.ico { width: 32px; padding: 0; display: inline-grid; place-items: center; }
+.btns.arrange, .btns.icons { gap: 2px; margin-top: 4px; }
+.btns.arrange button.ico, .btns.icons button.ico { width: 32px; padding: 0; display: inline-grid; place-items: center; }
 
 /* colours: the roles that suit the item, then More colours (the scheme's palette) and any colour, all as round swatches;
    one tab stop for each row (the arrow keys move along it) */
@@ -262,16 +265,20 @@ dialog td:first-child { white-space: nowrap; }
 .help p { margin: 6px 0; }
 @media (min-width: 1200px) { .help .cols { columns: 2; column-gap: 32px; } }
 .pinedit svg { width: 100%; height: 360px; background: #fff; border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; }
-.toast { position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--panel); padding: 7px 14px; border-radius: 6px; z-index: 50; max-width: 80vw; }
+#toasts { position: fixed; bottom: 34px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; z-index: 50; pointer-events: none; }
+.toast { background: var(--ink); color: var(--panel); padding: 7px 14px; border-radius: 6px; max-width: 80vw; }
 
 /* locked items take no clicks (their pins still take wires, found by position) */
 #drawing .locked, #drawing .locked * { pointer-events: none !important; }
 /* right-click menu */
-#menu { position: fixed; z-index: 50; min-width: 230px; padding: 4px; background: var(--panel); color: var(--ink);
+#menu { position: fixed; z-index: 51; min-width: 230px; max-height: calc(100vh - 8px); overflow-y: auto; padding: 4px; background: var(--panel); color: var(--ink);
   border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.28); font-size: 13px; }
 #menu button { display: flex; width: 100%; justify-content: space-between; gap: 18px; align-items: center; padding: 5px 10px;
   border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 #menu button:hover:not([disabled]), #menu button:focus-visible { background: var(--hover); outline: none; }
+#menu .row { display: flex; align-items: center; gap: 2px; padding-left: 10px; }
+#menu .row span { flex: 1; }
+#menu .row button { width: 30px; padding: 5px 0; justify-content: center; }
 #menu button[disabled] { opacity: .45; cursor: default; }
 #menu button[role="menuitemcheckbox"] > span::before { content: ''; display: inline-block; width: 16px; }
 #menu button[aria-checked="true"] > span::before { content: '✓'; }
