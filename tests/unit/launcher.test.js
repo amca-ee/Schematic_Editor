@@ -536,11 +536,11 @@ async function opened(root, t, from = 0) {
 
 test('a release that comes slowly at the start (4 KB/s, 90 s): the editor opens in a few seconds with the version it has, and the release is installed meanwhile', SKIP, async () => {
   const gh = await github();
-  gh.slow = 90;
+  // at 4.4 KB/s whatever the zip's size is by now (90 s for 396 KB)
+  gh.slow = Math.max(90, Math.ceil(zipNext.length / 4.4e3));
   const win = editorWindow();
   const runs = [];
   try {
-    assert.ok(zipNext.length / gh.slow < 4.5e3, `the zip comes at ${Math.round(zipNext.length / gh.slow)} B/s`);
     const cfg = { repo: 'amca-ee/Schematic_Editor', autoUpdate: true, api: gh.api };
     // the editor started from its shortcut (its launcher stays while it is open; it looks every 2 s, so that it soon
     // sees the editor closed), a launcher alone (no editor open to tell), and one that allows the whole download 12 s
