@@ -157,6 +157,7 @@ test('dialogs open at their top with the main button focused and a footer that s
     await circuit(page);
     await page.mouse.click(...await centre(page, 'R2'));
     await page.click('#props [data-act="texHelp"]');
+    await page.waitForSelector('dialog[open] #help-text');
     const at = await page.evaluate(() => {
       const dlg = document.querySelector('dialog[open]'), h = dlg.querySelector('#help-text').getBoundingClientRect(), r = dlg.getBoundingClientRect();
       return { top: dlg.scrollTop, inView: h.top >= r.top && h.top < r.top + 120 };
@@ -870,7 +871,7 @@ test('a dialog opened from the panel and answered from the keys gives the keys b
     const pick = await page.evaluate(() => document.activeElement.value);
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-    await page.waitForTimeout(100);
+    await page.waitForFunction(() => SE.ed.doc.customScheme.roles.line !== '#000001');
     assert.equal(await line(), await page.evaluate(k => SE.schemes.SCHEMES[k].roles.line, pick), 'the scheme chosen');
     assert.equal(await at(), 'props customFrom', 'the panel drawn anew: the keys on the button still');
     // Space is the button's (it opens the dialog again), not the drawing's (a pan); Esc: back on the button
@@ -887,7 +888,7 @@ test('a dialog opened from the panel and answered from the keys gives the keys b
     await page.waitForSelector('dialog[open]');
     await page.click(`dialog[open] button[value="${pick}"]`);
     await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-    await page.waitForTimeout(100);
+    await page.waitForFunction(() => SE.ed.doc.customScheme.roles.line !== '#000001');
     assert.deepEqual([await line() !== '#000001', await at()], [true, 'canvas']);
     assert.deepEqual(errors, []);
   } finally { await close(); }

@@ -1028,17 +1028,25 @@
   // ------------------------------------------------------------ dialogs
   // Shows HTML in the dialog; resolves with the submit button's value ('' for cancel / Esc). It opens at its top with
   // its main button (or the field marked autofocus) focused; its footer stays in view.
+  let answered = true;                 // the last one's 'close' event has come
   UI.dialog = (html, onOpen) => new Promise(resolve => {
     const dlg = $('dlg'), form = $('dlgForm');
-    form.innerHTML = html;
-    dlg.classList.toggle('wide', !!form.querySelector('.help'));
-    const done = () => { dlg.removeEventListener('close', done); resolve(dlg.returnValue || ''); };
-    dlg.returnValue = '';
-    dlg.addEventListener('close', done);
-    dlg.showModal();
-    (form.querySelector('[autofocus]') || form.querySelector('.foot .primary') || dlg).focus({ preventScroll: true });
-    dlg.scrollTop = 0;
-    if (onOpen) onOpen(form, dlg);
+    const show = () => {
+      form.innerHTML = html;
+      dlg.classList.toggle('wide', !!form.querySelector('.help'));
+      const done = () => { answered = true; dlg.removeEventListener('close', done); resolve(dlg.returnValue || ''); };
+      dlg.returnValue = ''; answered = false;
+      dlg.addEventListener('close', done);
+      dlg.showModal();
+      (form.querySelector('[autofocus]') || form.querySelector('.foot .primary') || dlg).focus({ preventScroll: true });
+      dlg.scrollTop = 0;
+      if (onOpen) onOpen(form, dlg);
+    };
+    // The browser sends 'close' a frame after the dialog has closed. One asked for before that (a file dropped right
+    // after Cancel, on a slow PC) opens then: else it would take that event for its own answer, and be cancelled.
+    // (What that answer opens itself comes first, and this one after it.)
+    const turn = () => { if (answered) show(); else dlg.addEventListener('close', turn, { once: true }); };
+    if (dlg.open) show(); else turn();
   });
 
   // ------------------------------------------------------------ right-click menu

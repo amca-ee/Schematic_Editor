@@ -21,7 +21,8 @@ const drop = (p, files) => p.evaluate(list => {
   for (const [name, data] of list) dt.items.add(new File([data], name));
   const at = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: 700, clientY: 400 };
   document.getElementById('canvas').dispatchEvent(new DragEvent('drop', at));
-}, files.map(f => [f, fs.readFileSync(fix(f), 'utf8')]));
+}, files.map(f => [f, /\.json$/.test(f) ? JSON.stringify({ format: 'amca-schematic-editor', version: 1, items: [{ t: 'text', id: 't', x: 10, y: 10, text: 'theirs' }] }) : fs.readFileSync(fix(f), 'utf8')]));
+const framed = p => p.evaluate(() => new Promise(r => requestAnimationFrame(() => r())));      // the view of a new drawing is set in a frame
 const toast = (p, re) => p.waitForFunction(s => new RegExp(s).test(document.body.innerText), re.source);
 const state = p => p.evaluate(() => ({ dirty: SE.ed.dirty, name: SE.ed.fileName, handle: SE.ed.fileHandle, title: document.title, dialog: document.getElementById('dlg').open }));
 const names = d => d.items.filter(i => i.t === 'part' && i.name).map(i => i.name.replace(/[_{}]/g, '')).sort();
@@ -119,6 +120,7 @@ test('the name of a block is dragged by itself, its value stays in it; turned, t
   await openFiles(p, 'buck.plecs');
   await p.waitForSelector('#shPick'); await p.selectOption('#shPick', '1'); await p.click('#dlg .primary');
   await p.waitForFunction(() => SE.ed.fileName === 'buck - PWM control');
+  await framed(p);
   const at = (id, line) => p.evaluate(([id, line]) => { const r = document.querySelector(`#drawing text[data-id="${id}"] tspan[data-line="${line}"]`).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, [id, line]);
   const part = async n => (await doc(p)).items.find(i => i.name === n);
   const drag = async (from, dx, dy) => { await p.mouse.move(from[0], from[1]); await p.mouse.down(); await p.mouse.move(from[0] + dx / 2, from[1] + dy / 2, { steps: 3 }); await p.mouse.move(from[0] + dx, from[1] + dy, { steps: 3 }); await p.mouse.up(); };
@@ -182,6 +184,7 @@ test('a block’s own name stands in it: it is edited there, and what is pressed
   }, model);
   await p.waitForSelector('#shPick'); await p.click('#dlg .primary');
   await p.waitForFunction(() => SE.ed.fileName === 'inside');
+  await framed(p);
   const block = async () => (await doc(p)).items.find(i => i.t === 'part' && i.ni);
   const b = await block(), at = () => p.evaluate(id => { const r = document.querySelector(`#drawing text[data-id="${id}"] tspan[data-line="name"]`).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, b.id);
   assert.equal(b.name, 'PWM\ncontrol');
@@ -245,6 +248,84 @@ test('what is commented out in a PLECS model is grey, and the summary says so', 
   await toast(p, /1 component is commented out in the model and drawn in grey\./);
   const grey = (await doc(p)).items.filter(i => i.t === 'part' && i.color).map(i => [i.name, i.color, i.labelColor]);
   assert.deepEqual(grey, [['R_1', '@muted', '@muted']]);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+test('a question asked in the frame in which the one before was closed waits for its own answer', async () => {
+  const { page: p, errors, close } = await page();
+  await openFiles(p, 'buck.asc');
+  await toast(p, /Imported buck\.asc/);
+  // a file dropped again right after Cancel, as on a slow PC: before the browser has said that the first one is closed
+  await drop(p, ['chip.asc']);
+  await p.waitForSelector('#dlg button[value="discard"]');
+  await p.evaluate(text => {
+    [...document.querySelectorAll('#dlg button')].find(b => b.textContent === 'Cancel').click();
+    const dt = new DataTransfer(); dt.items.add(new File([text], 'again.asc'));
+    document.getElementById('canvas').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  }, fs.readFileSync(fix('buck.asc'), 'utf8'));
+  await p.waitForSelector('#dlg button[value="discard"]'); await p.click('#dlg button[value="discard"]');
+  await p.waitForFunction(() => SE.ed.fileName === 'again', null, { timeout: 5000 });
+  // each has its own answer, and what belongs to the export dialog ends with it, not with the one before
+  const got = await p.evaluate(async () => {
+    const dlg = document.getElementById('dlg'), H = '<div class="foot"><button value="a">A</button><button value="b">B</button></div>';
+    const until = (is, what) => new Promise((yes, no) => { const t0 = Date.now(), look = () => (is() ? yes() : Date.now() - t0 > 10000 ? no(new Error('never: ' + what)) : requestAnimationFrame(look)); look(); });
+    const shown = () => until(() => dlg.open, 'a dialog');
+    const press = v => dlg.querySelector(`button[value="${v}"]`).click(), out = [];
+    const one = SE.ui.dialog(H); press('a'); const two = SE.ui.dialog(H);
+    out.push(await one); await shown(); press('b'); out.push(await two);
+    // the first one's answer opens another: that one first, then the one asked for meanwhile
+    let next = null; SE.ui.dialog(H).then(() => { next = SE.ui.dialog(H.replace('>A<', '>Next<')); }); press('a');
+    const last = SE.ui.dialog(H.replace('>A<', '>Last<')), first = () => dlg.querySelector('button').textContent;
+    await until(() => next, 'the next one');
+    await shown(); out.push(first()); press('a'); out.push(await next);
+    await shown(); out.push(first()); press('b'); out.push(await last);
+    const three = SE.ui.dialog(H); press('a'); SE.exporter.dialog();
+    await three; await shown();
+    const m = document.getElementById('xMargin'), size = () => document.getElementById('xInfo').textContent, was = size();
+    m.value = 40; m.dispatchEvent(new Event('input', { bubbles: true }));
+    out.push(size() !== was);
+    document.getElementById('xCancel').click();
+    return out;
+  });
+  assert.deepEqual(got, ['a', 'b', 'Next', 'a', 'Last', 'b', true]);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+test('what is drawn while a file is still being read is not lost without a question', async () => {
+  const { page: p, errors, close } = await page();
+  // a file that takes long to read, as one that is only in the cloud: until the test lets it go
+  await p.evaluate(() => {
+    window.gates = [];
+    const slow = f => function () { return new Promise(r => gates.push(r)).then(() => f.call(this)); };
+    for (const k of ['text', 'arrayBuffer']) File.prototype[k] = slow(Blob.prototype[k]);
+  });
+  const draw = t => p.evaluate(t => { const E = SE.ed; E.checkpoint(); E.doc.items.push({ t: 'text', id: SE.uid(), x: 10, y: 10, text: t }); E.changed('test'); }, t);
+  const texts = async () => (await doc(p)).items.filter(i => i.t === 'text').map(i => i.text);
+  const read = async () => { await p.waitForFunction(() => gates.length); await p.evaluate(() => { while (gates.length) gates.pop()(); }); };
+  await p.evaluate(() => { SE.ed.load(SE.model.newDoc(), ''); });
+  await drop(p, ['buck.asc']);
+  await p.waitForFunction(() => gates.length);
+  await draw('mine');
+  await read();
+  await p.waitForSelector('#dlg button[value="discard"]'); await p.click('#dlg button:text("Cancel")');
+  assert.deepEqual([await texts(), await p.evaluate(() => document.getElementById('dlg').open)], [['mine'], false]);
+  // nothing drawn meanwhile: no question but the one before the read
+  await drop(p, ['buck.asc']);
+  await p.waitForSelector('#dlg button[value="discard"]'); await p.click('#dlg button[value="discard"]');
+  await read();
+  await toast(p, /Imported buck\.asc/);
+  assert.equal((await state(p)).dialog, false);
+  // the same for a drawing
+  await p.evaluate(() => { SE.ed.load(SE.model.newDoc(), ''); });
+  await drop(p, ['other.schematic.json']);
+  await p.waitForFunction(() => gates.length);
+  await draw('mine too');
+  await read();
+  await p.waitForSelector('#dlg button[value="discard"]'); await p.click('#dlg button[value="discard"]');
+  await p.waitForFunction(() => SE.ed.fileName === 'other.schematic.json');
+  assert.deepEqual(await texts(), ['theirs']);
   assert.deepEqual(errors, []);
   await close();
 });

@@ -423,6 +423,12 @@
     if (v === 'save') return save(false);
     return v === 'discard';
   }
+  // What is drawn while a file is still being read (one that is only in the cloud, say) is asked about as well.
+  // Called before the read; what it returns, after it: true to go on.
+  function asDrawn() {
+    const d = E.doc, h = E.hist, n = h.length, last = h[n - 1];
+    return async () => (E.doc === d && E.hist === h && h.length === n && h[n - 1] === last) || confirmDiscard();
+  }
   async function openText(text, name, handle) {
     let d;
     if (/^\s*</.test(text)) {
@@ -438,8 +444,12 @@
   }
   // rest: names of the other drawings chosen with it
   async function openFile(file, handle, rest) {
-    try { await openText(await file.text(), file.name, handle); UI.toast(`Opened ${file.name}${restOf(rest)}`, rest && rest.length ? 7000 : undefined); }
-    catch (e) { UI.toast('Could not open: ' + e.message, 7000); }
+    try {
+      const goOn = asDrawn(), text = await file.text();
+      if (!(await goOn())) return;
+      await openText(text, file.name, handle);
+      UI.toast(`Opened ${file.name}${restOf(rest)}`, rest && rest.length ? 7000 : undefined);
+    } catch (e) { UI.toast('Could not open: ' + e.message, 7000); }
   }
   // Several files chosen or dropped: one of them is opened (LTspice's symbol files go with their schematic)
   const isSym = f => /\.asy$/i.test(f.name);
@@ -485,12 +495,15 @@
   // schematic. LTspice keeps the symbols of its parts in files of their own (.asy): those given with it are drawn.
   async function importFiles(files) {
     const main = files.find(foreign);
+    let goOn = asDrawn();
     try {
       const I = SE.importer, text = await textOf(main), kind = I.kindOf(text), opts = { lib: E.lib.byId, sha: E.lib.meta.sha };
       let name = main.name.replace(/\.[^.]*$/, ''), R;
       const say = { rest: others(files, main), bad: [], unused: [] };
       if (kind === 'plecs') {
-        const P = I.plecs(text), i = await pickSheet(P.sheets, main.name);
+        const P = I.plecs(text);
+        if (!(await goOn())) return;
+        const i = await pickSheet(P.sheets, main.name);
         if (i < 0) return;
         R = P.build(i, Object.assign({ base: newDoc() }, opts));
         if (i > 0) name += ' - ' + P.sheets[i].name;
@@ -511,9 +524,11 @@
       };
       await add(files);
       for (;;) {
+        if (!(await goOn())) return;
         R = I.ltspice(text, Object.assign({ base: newDoc(), symbols }, opts));
         use(R, name);
         if (!(await tellImport(R.report, main.name, kind, say))) return;
+        goOn = asDrawn();
         const more = (await pickFiles('.asy')).filter(isSym);
         if (!more.length) return;
         await add(more);

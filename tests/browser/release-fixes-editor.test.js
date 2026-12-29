@@ -412,6 +412,7 @@ test('Ctrl+F and F1 from a text field (a property, a select, the search, the edi
     await page.keyboard.press('Escape');
     await page.focus('#props [data-k="name"]');
     await page.keyboard.press('F1');
+    await page.waitForSelector('dialog[open]');              // (once the browser has said that the one before is closed)
     assert.match(await page.evaluate(() => (document.querySelector('dialog[open]') || {}).textContent || ''), /Keys and tips/, 'from the Name field');
     await page.keyboard.press('Escape');
     // a select of the panel
