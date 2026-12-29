@@ -1,0 +1,19 @@
+Version 4
+SymbolType CELL
+RECTANGLE Normal -80 -80 80 96
+TEXT 0 -64 Center 1 test chip
+WINDOW 0 0 -40 Center 2
+SYMATTR Value MyChip
+SYMATTR Prefix X
+PIN -80 -32 LEFT 8
+PINATTR PinName VIN
+PINATTR SpiceOrder 1
+PIN -80 32 LEFT 8
+PINATTR PinName EN
+PINATTR SpiceOrder 2
+PIN 80 0 RIGHT 8
+PINATTR PinName VOUT
+PINATTR SpiceOrder 3
+PIN 0 96 BOTTOM 8
+PINATTR PinName GND
+PINATTR SpiceOrder 4

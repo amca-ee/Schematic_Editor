@@ -165,7 +165,7 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     return 'download';
   };
-  const baseName = () => (E.fileName || E.doc.title || 'schematic').replace(/\.(schematic\.json|json|svg)$/i, '').replace(/[\\/:*?"<>|]+/g, '_') || 'schematic';
+  const baseName = () => (E.fileName || E.doc.title || 'schematic').replace(/\.(schematic\.json|json|svg|plecs|asc)$/i, '').replace(/[\\/:*?"<>|]+/g, '_') || 'schematic';
   X.baseName = baseName;
 
   // ------------------------------------------------------------ the dialog

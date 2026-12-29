@@ -56,6 +56,7 @@
   const TYPES = new Set(['part', 'wire', 'arrow', 'box', 'text', 'image', 'shape']);
   const IMG_SRC = /^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i;
   const ANCHORS = new Set(['start', 'middle', 'end']);
+  const LABEL_SIDES = new Set(['left', 'right', 'above', 'below', 'in']);      // a part's labels where an import has them (render.js labelPlace)
   const COLOR_KEYS = ['color', 'labelColor', 'stroke', 'fill'];
   const NUM_KEYS = ['x', 'y', 'w', 'h', 'r', 's', 'rx', 'sw', 'fs', 'opacity', 'lp', 'side', 'z'];
   const TEXT_KEYS = ['text', 'label', 'name', 'value'];
@@ -91,6 +92,8 @@
     if (it.logo != null && !(typeof it.logo === 'string' && /^[\w-]{1,40}$/.test(it.logo) && it.logo !== '__proto__' &&
       !own(Object.prototype, it.logo))) delete it.logo;
     if (it.anchor != null && !ANCHORS.has(it.anchor)) delete it.anchor;
+    if (it.ls != null && !LABEL_SIDES.has(it.ls)) delete it.ls;
+    for (const k of ['vi', 'ni']) if (it[k] != null && it[k] !== true) delete it[k];
     if (it.ff != null) { const ff = fontKept(it.ff); if (ff) it.ff = ff; else delete it.ff; }
     if (it.src != null && !(typeof it.src === 'string' && IMG_SRC.test(it.src))) delete it.src;
     if (it.lo != null) { const p = point(it.lo); if (p) it.lo = p; else delete it.lo; }
@@ -134,6 +137,8 @@
       s.markup = markup(s.markup);
       s.pins = Array.isArray(s.pins) ? s.pins.map(point).filter(Boolean) : [];
       s.box = numbers(s.box, 4) || [-1, -1, 1, 1];
+      if (s.inner != null && !(s.inner = numbers(s.inner, 4))) delete s.inner;       // the block itself, in an imported symbol: its box without its leads
+      if (s.upright != null && s.upright !== true) delete s.upright;                      // its texts are groups that stay upright (render.js)
       for (const f of ['name', 'group', 'sha', 'base']) if (s[f] != null && typeof s[f] !== 'string') delete s[f];
       out[k] = s;
     }
@@ -159,7 +164,7 @@
     if (!own(SE.schemes.SCHEMES, doc.scheme)) doc.scheme = 'sheet';
     doc.customScheme = cleanScheme(doc.customScheme);
     doc.font.family = fontKept(doc.font.family) || d0.font.family;
-    doc.font.size = num(doc.font.size) > 0 ? num(doc.font.size) : d0.font.size;
+    doc.font.size = num(doc.font.size) > 0 && Number.isFinite(num(doc.font.size)) ? num(doc.font.size) : d0.font.size;
     doc.symbolFont = fontKept(doc.symbolFont) || '';
     doc.lineWidth = num(doc.lineWidth) > 0 ? num(doc.lineWidth) : d0.lineWidth;
     doc.symbolLineWidth = num(doc.symbolLineWidth) > 0 ? num(doc.symbolLineWidth) : null;
@@ -2668,6 +2673,7 @@
     if (k === 'v') return [c[0] + x, c[1] - y];
     return [c[0] - y, c[1] + x];
   }
+  const SIDE_TURNED = { h: { left: 'right', right: 'left' }, v: { above: 'below', below: 'above' }, r: { right: 'below', below: 'left', left: 'above', above: 'right' } };
   function turnItem(doc, it, c, k) {
     switch (it.t) {
       case 'part': case 'shape': {
@@ -2678,6 +2684,7 @@
         else if (k === 'v') { it.r = (6 - r) % 4; it.m = !it.m; }
         else it.r = (r + 1) % 4;
         it.lo = null;     // the labels go back to their place beside the part
+        if (it.ls && it.ls !== 'in') it.ls = SIDE_TURNED[k === 'h' || k === 'v' ? k : 'r'][it.ls] || it.ls;     // (on the same side of the part as before)
         it.vo = null;
         break;
       }
@@ -2723,7 +2730,7 @@
   }
 
   SE.model = {
-    pinned,
+    pinned, LABEL_SIDES,
     FORMAT, VERSION, newDoc, migrate, cleanItems, cleanSymbols, byId, pinsOf, bounds, simplify, onSegment, moveEnd, moveSegment,
     junctions, looseEnds, missedEnds, freePins, pinOut, endsAt, translate, turnPoint, turnItem, pageRect, isH, isV,
     followPlan, followApply, followRestore, followCuts, netsOf, pathCost,

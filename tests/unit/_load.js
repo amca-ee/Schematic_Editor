@@ -5,10 +5,10 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
 const WEB = path.join(ROOT, 'web');
-const PURE = ['core', 'symlib', 'pinfix', 'textfmt', 'logos', 'schemes', 'model', 'render'];
+const PURE = ['core', 'symlib', 'pinfix', 'textfmt', 'logos', 'schemes', 'model', 'render', 'importer', 'import-ltspice', 'import-plecs'];
 
 function load(names = PURE) {
-  const ctx = { console };
+  const ctx = { console, TextDecoder };
   ctx.window = ctx;
   vm.createContext(ctx);
   for (const n of names) vm.runInContext(fs.readFileSync(path.join(WEB, 'js', n + '.js'), 'utf8'), ctx, { filename: n + '.js' });

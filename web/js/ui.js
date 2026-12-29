@@ -383,8 +383,16 @@
   const num = (key, v, step, min, max) => `<input type="number" data-k="${key}" value="${v == null ? '' : f(v)}" step="${step || 0.1}"${min != null ? ` min="${min}"` : ''}${max != null ? ` max="${max}"` : ''}>`;
   // (a line break pasted from PowerPoint, U+000B or U+000C, shows as the space the drawing shows; what is stored stays
   // as it is until the field is typed in)
-  const txt = (key, v, ph) => `<input type="text" data-k="${key}" value="${esc(String(v || '').replace(/[\v\f]/g, ' '))}" placeholder="${esc(ph || '')}" spellcheck="false">`;
+  // (one of several lines, as an imported part can have, keeps them; the newline after the tag is the parser's)
+  const txt = (key, v, ph) => (/\n/.test(v || '')
+    ? `<textarea data-k="${key}" rows="2" placeholder="${esc(ph || '')}" spellcheck="false">\n${esc(String(v).replace(/[\v\f]/g, ' '))}</textarea>`
+    : `<input type="text" data-k="${key}" value="${esc(String(v || '').replace(/[\v\f]/g, ' '))}" placeholder="${esc(ph || '')}" spellcheck="false">`);
   const sel = (key, v, options) => `<select data-k="${key}">${options.map(o => Array.isArray(o) ? `<option value="${esc(o[0])}"${String(o[0]) === String(v) ? ' selected' : ''}>${esc(o[1])}</option>` : o).join('')}</select>`;
+  // All of a part's label is written in it: a press on it moves the part (as in the editor's down)
+  const inPart = it => {
+    const n = it.name && it.showName !== false, v = it.value && it.showValue !== false;
+    return it.ls === 'in' ? !it.lo || (!it.lo[0] && !it.lo[1]) : !!(n || v) && (!n || !!it.ni) && (!v || !!it.vi);
+  };
   const pt = mm => mm / 0.352778;            // mm → pt
   const mm = p => p * 0.352778;
 
@@ -544,7 +552,7 @@
       s += LATEX;
       s += chk('nameItalic', it.nameItalic !== false, 'Italic (variables)');
       s += '<div class="row chks">' + chk('showName', it.showName !== false, 'Show name') + chk('showValue', it.showValue !== false, 'Show value') + '</div>';
-      s += `<p class="hint">Drag the label to move it.${it.lo ? ' <button type="button" class="link" data-act="resetLabel">Reset label position</button>' : ''}</p>`;
+      s += `<p class="hint">${inPart(it) ? 'Its label is written in it and moves with it.' : 'Drag the label to move it.'}${it.lo ? ' <button type="button" class="link" data-act="resetLabel">Reset label position</button>' : ''}</p>`;
     }
     if (one && it.t === 'arrow') {
       s += '<h4>Label</h4>';
@@ -843,6 +851,7 @@
         n.setSelectionRange(a, b);
       }
       v = n.value;
+      if (n.tagName === 'TEXTAREA' && (key === 'name' || key === 'value')) v = v.replace(/\n+$/, '');
     }
     // a part's label colour: as the part, or Other … (its swatches)
     if (key === 'labelMode') {
@@ -1247,7 +1256,7 @@
     ])}</section>
     <section><h4 id="help-file">File</h4>${keyRows([
       [K('Ctrl+S'), 'Save; ' + K('Ctrl+Shift+S') + ' saves as a new file.'],
-      [K('Ctrl+O'), 'Open a drawing, or an SVG exported with its drawing.'],
+      [K('Ctrl+O'), 'Open a drawing, an SVG exported with its drawing, or a PLECS (.plecs) or LTspice (.asc) schematic: it becomes a drawing of its own, the file stays as it is. Dropping the file on the drawing does the same.'],
       [K('Ctrl+E'), 'Export SVG or PNG.'],
       [K('Ctrl+Alt+N'), 'New drawing.'],
       [K('F1') + ' ' + K('?'), 'These keys and tips.'],

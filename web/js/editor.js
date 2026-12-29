@@ -459,6 +459,8 @@
     const rec = { name: s.name, group: s.group, markup: s.markup, pins: s.pins, box: s.box, sha: s.sha || (E.lib && E.lib.meta.sha) || '' };
     if (s.base) rec.base = s.base;
     if (s.drawn) rec.drawn = true;
+    if (s.inner) rec.inner = s.inner;
+    if (s.upright) rec.upright = true;
     if (!have) { E.doc.symbols[id] = rec; return id; }
     const base = s.base || id.replace(/~.*$/, ''), h = SE.hash(rec.markup + JSON.stringify(rec.pins));
     let alt = `${base}~${h}`;
@@ -1299,6 +1301,11 @@
     const hitEl = tg.closest && tg.closest('#drawing [data-id]');
     const hEl = tg.closest && tg.closest('[data-h]');
     const hit = hitEl && { id: hitEl.getAttribute('data-id'), label: hitEl.getAttribute('data-part') === 'label' };
+    // a name or a value written in its part (a block's) moves with the part
+    if (hit && hit.label) {
+      const it = M.byId(E.doc, hit.id), line = tg.closest('tspan[data-line]'), k = line && line.getAttribute('data-line');
+      if (it && (it.ls === 'in' ? !it.lo || (!it.lo[0] && !it.lo[1]) : k === 'value' ? it.vi : k === 'name' && it.ni)) hit.label = false;
+    }
     const handle = hEl && hEl.getAttribute('data-h');
     svg.focus({ preventScroll: true });
     const mm = world(ev), g = gridOf(mm);
@@ -1796,10 +1803,9 @@
     if (it.t === 'arrow') return R.arrowLabelPlace(doc, it);
     // a part: where its name or value goes (drawn here with that line shown, 'X' if it has none yet)
     const shown = Object.assign({}, it, key === 'value' ? { value: it.value || 'X', showValue: true } : { name: it.name || 'X', showName: true });
-    const m = R.partLabels(doc, shown, 'export').match(/<text x="([-\d.e]+)" y="([-\d.e]+)"[^>]*?text-anchor:(\w+)/);
-    if (!m) return null;
-    const font = R.fontOf(doc, it), below = key === 'value' && shown.name && shown.showName !== false ? 1 : 0;
-    return { x: +m[1], y: +m[2] + below * font.size * 1.25, anchor: m[3], font };
+    const b = R.labelBlocks(doc, shown).find(k => k.lines.some(l => l.k === key));
+    if (!b) return null;
+    return { x: b.x, y: b.y + b.lines.findIndex(l => l.k === key) * b.font.size * 1.25, anchor: b.anchor, font: b.font };
   }
   // The edit box over an item's text (it; field: a part's 'name' or 'value'), or for a new text at a point (at, grid;
   // o: { anchor, italic } of the new text). False if it has no text to edit.
@@ -1845,13 +1851,14 @@
     const hide = document.createElement('style');
     if (it) hide.textContent = hideRule(it, key);
     document.head.appendChild(hide);
+    const one = ONE_LINE[key] && !n.value.includes('\n');              // (an imported name may have lines)
     const s = ip = { id: it && it.id, key, at, o, n, hide, step: null, made: false };
     n.addEventListener('beforeinput', SE.spaceBreaks);
     n.addEventListener('input', () => {
       // a vertical tab or form feed pasted (Word writes them) is drawn as a space: shown as one here too, not as a
       // missing character's box (SE.spaceBreaks puts in a pasted one as a space; this takes one dropped)
       if (/[\v\f]/.test(n.value)) { const a = n.selectionStart, b = n.selectionEnd; n.value = n.value.replace(/[\v\f]/g, ' '); n.setSelectionRange(a, b); }
-      if (ONE_LINE[key] && /[\r\n]/.test(n.value)) {   // a name or a label is one line: lines pasted into it are joined
+      if (one && /[\r\n]/.test(n.value)) {   // a name or a label is one line: lines pasted into it are joined
         const end = n.value.length - n.selectionEnd;
         n.value = n.value.replace(/[ \t]*[\r\n]+[ \t]*/g, ' ');
         const c = Math.max(0, n.value.length - end);
@@ -1862,7 +1869,7 @@
       inside();
     });
     n.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && (!ev.shiftKey || ONE_LINE[key]) && !ev.isComposing) { ev.preventDefault(); closeInPlace(true); svg.focus({ preventScroll: true }); }
+      if (ev.key === 'Enter' && (!ev.shiftKey || one) && !ev.isComposing) { ev.preventDefault(); closeInPlace(true); svg.focus({ preventScroll: true }); }
       else if (ev.key === 'Escape') { ev.preventDefault(); closeInPlace(false); svg.focus({ preventScroll: true }); }
     });
     // A click elsewhere ends it; another window coming to the front does not (the box has the keys again when this
@@ -2286,7 +2293,7 @@
         return;
       }
       const file = ev.dataTransfer.files && ev.dataTransfer.files[0];
-      if (file) { ev.preventDefault(); emit('dropFile', file); return; }
+      if (file) { ev.preventDefault(); emit('dropFiles', [...ev.dataTransfer.files]); return; }
       const id = ev.dataTransfer.getData('text/x-symbol');
       if (!id) return;
       ev.preventDefault();

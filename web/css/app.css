@@ -254,6 +254,10 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 dialog h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
 dialog h4:first-of-type { margin-top: 4px; }
 dialog .row > label:first-child { width: 150px; }
+dialog ul.notes { margin: 8px 0 0; padding-left: 18px; }
+dialog ul.notes li { margin: 0 0 8px; }
+dialog select[size] { height: auto; width: 100%; padding: 4px; }
+dialog select[size] option { padding: 3px 6px; border-radius: 4px; }
 dialog .row select { flex: 0 1 300px; }
 /* the footer stays in view however far the dialog is scrolled */
 dialog .foot { position: sticky; bottom: 0; z-index: 1; display: flex; justify-content: flex-end; gap: 8px; margin: 16px -22px 0; padding: 12px 22px; background: var(--panel); border-top: 1px solid var(--line); }

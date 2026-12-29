@@ -153,6 +153,31 @@ the brand colours.
 the drawing cropped (the first choice), the selection or the whole page, each with its size. The
 background can be the page's colour, transparent, white or any colour. An exported SVG opens again as an editable drawing.
 
+## PLECS and LTspice schematics
+
+**Open** (`Ctrl+O`) also reads PLECS models (`.plecs`) and LTspice schematics (`.asc`), or drop the file on the drawing.
+The result is a normal drawing, with the symbol sheet's symbols, that you move, change and export like any other. The
+file itself is only read: **Save** asks for a new drawing file.
+
+| A PLECS sheet, as imported | An LTspice schematic, as imported |
+|---|---|
+| ![A buck converter imported from PLECS, with its PWM control as a block](docs/pictures/import-plecs.png) | ![A buck converter imported from LTspice](docs/pictures/import-ltspice.png) |
+
+- What comes over: the parts with their names and values, the wires and what they connect, net labels, notes and
+  frames. Simulation settings and SPICE directives stay behind.
+- A PLECS model with subsystems asks which sheet to import; each sheet becomes a drawing of its own. In a power circuit
+  the control signals are grey, thermal connections orange, magnetic ones violet and mechanical ones blue, in the symbol
+  sheet's colours; in another colour scheme they take that scheme's.
+- What is commented out in a PLECS model is drawn in grey, and the summary says so.
+- A component without a symbol on the sheet becomes a box with its name and its connections.
+- LTspice keeps the symbols of its ICs in files of their own (`.asy`), not in the schematic. Such a part is a box at
+  first, with its connections worked out from where the wires end: check them. The summary offers **Add symbol files …**:
+  choose the part's `.asy` file and it is drawn as LTspice draws it, with its real pins. Dropping the `.asc` and the
+  `.asy` files together does the same.
+- Long values (a PWL source's list, say) are not written beside the part.
+- After an import the editor compares the drawing's connections with the file's, and says so when two nets touch or one
+  is broken. Check the drawing against the original before you rely on it.
+
 ## The examples
 
 The palette's examples are the circuits of the symbol sheet, as the editor builds them. Add one and change it to start

@@ -436,23 +436,134 @@
     if (miss.length) E.redraw();
     title();
   }
-  async function openFile(file, handle) {
-    try { await openText(await file.text(), file.name, handle); UI.toast('Opened ' + file.name); }
+  // rest: names of the other drawings chosen with it
+  async function openFile(file, handle, rest) {
+    try { await openText(await file.text(), file.name, handle); UI.toast(`Opened ${file.name}${restOf(rest)}`, rest && rest.length ? 7000 : undefined); }
     catch (e) { UI.toast('Could not open: ' + e.message, 7000); }
   }
+  // Several files chosen or dropped: one of them is opened (LTspice's symbol files go with their schematic)
+  const isSym = f => /\.asy$/i.test(f.name);
+  const others = (files, f) => files.filter(q => q !== f && (/\.(json|svg|plecs|asc)$/i.test(q.name) || (isSym(q) && !/\.asc$/i.test(f.name)))).map(q => q.name);
+  const restOf = a => (a && a.length ? `. One drawing opens at a time; not opened: ${a.length > 3 ? `${a.slice(0, 3).join(', ')} and ${a.length - 3} more` : a.join(', ')}` : '');
+  // hs: their handles, for Save
+  async function openFiles(files, hs) {
+    if (files.some(foreign)) return importFiles(files);
+    const f = files.find(f => !isSym(f));
+    if (f) return openFile(f, hs && hs[files.indexOf(f)], others(files, f));
+    if (files.length) symbolAlone(files[0]);
+  }
+  const symbolAlone = f => UI.toast(`${f.name} is an LTspice symbol: open it together with the schematic (.asc) that uses it.`, 7000);
   async function open() {
     if (!(await confirmDiscard())) return;
     if (window.showOpenFilePicker) {
       try {
-        const [h] = await window.showOpenFilePicker({ id: 'schematic', types: [{ description: 'Schematic or SVG', accept: { 'application/json': ['.json'], 'image/svg+xml': ['.svg'] } }] });
-        await openFile(await h.getFile(), h);
+        const hs = await window.showOpenFilePicker({ id: 'schematic', multiple: true, types: [
+          { description: 'Drawings, PLECS and LTspice schematics', accept: { 'application/json': ['.json'], 'image/svg+xml': ['.svg'], 'text/plain': ['.plecs', '.asc', '.asy'] } }] });
+        const files = await Promise.all(hs.map(h => h.getFile()));
+        await openFiles(files, hs);
         return;
       } catch (e) { if (e.name === 'AbortError') return; }
     }
     const inp = $('fileIn');
     inp.value = '';
-    inp.onchange = () => { if (inp.files[0]) openFile(inp.files[0]); };
+    inp.onchange = () => { openFiles([...inp.files]); };
     inp.click();
+  }
+
+  // ------------------------------------------------------------ PLECS and LTspice schematics
+  const foreign = f => /\.(plecs|asc)$/i.test(f.name);
+  const textOf = async f => SE.importer.decode(new Uint8Array(await f.arrayBuffer()));
+  const pickFiles = accept => new Promise(resolve => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.multiple = true; inp.accept = accept;
+    inp.onchange = () => resolve([...inp.files]);
+    inp.oncancel = () => resolve([]);
+    inp.click();
+  });
+  const many = (n, one, more) => `${n} ${n === 1 ? one : more || one + 's'}`;
+  // The schematic among the files as a drawing of its own: it has no file yet, so that saving never writes over the
+  // schematic. LTspice keeps the symbols of its parts in files of their own (.asy): those given with it are drawn.
+  async function importFiles(files) {
+    const main = files.find(foreign);
+    try {
+      const I = SE.importer, text = await textOf(main), kind = I.kindOf(text), opts = { lib: E.lib.byId, sha: E.lib.meta.sha };
+      let name = main.name.replace(/\.[^.]*$/, ''), R;
+      const say = { rest: others(files, main), bad: [], unused: [] };
+      if (kind === 'plecs') {
+        const P = I.plecs(text), i = await pickSheet(P.sheets, main.name);
+        if (i < 0) return;
+        R = P.build(i, Object.assign({ base: newDoc() }, opts));
+        if (i > 0) name += ' - ' + P.sheets[i].name;
+        use(R, name);
+        await tellImport(R.report, main.name, kind, say);
+        return;
+      }
+      if (kind !== 'ltspice') throw new Error('it is not a PLECS or an LTspice schematic');
+      // (its symbols by name; a file that is none of LTspice's, or that no part here uses, is said to be so)
+      const symbols = {}, used = new Set(I.parseAsc(text).symbols.map(s => I.ltName(s.sym).toLowerCase()));
+      const add = async list => {
+        say.bad = []; say.unused = [];
+        for (const f of list) {
+          if (!isSym(f)) continue;
+          const t = await textOf(f), key = f.name.replace(/\.asy$/i, '').toLowerCase();
+          if (I.kindOf(t) !== 'asy') say.bad.push(f.name); else if (!used.has(key)) say.unused.push(f.name); else symbols[key] = t;
+        }
+      };
+      await add(files);
+      for (;;) {
+        R = I.ltspice(text, Object.assign({ base: newDoc(), symbols }, opts));
+        use(R, name);
+        if (!(await tellImport(R.report, main.name, kind, say))) return;
+        const more = (await pickFiles('.asy')).filter(isSym);
+        if (!more.length) return;
+        await add(more);
+      }
+    } catch (e) { UI.toast(`Could not import ${main.name}: ${e.message}`, 7000); }
+  }
+  function use(R, name) {
+    E.load(R.doc, name);
+    E.dirty = E.doc.items.length > 0;               // it is in no file of the editor's yet
+    title();
+  }
+  // The sheet of a PLECS model to draw: the model's own or one of its subsystems'. -1: none
+  async function pickSheet(sheets, file) {
+    const list = sheets.map((s, i) => ({ s, i })).filter(o => o.s.parts);
+    if (!list.length) throw new Error('the model has no components');
+    if (list.length === 1) return list[0].i;
+    let i = list[0].i;
+    const v = await UI.dialog(`<h2>Import ${esc(file)}</h2>
+      <p>This model has ${list.length} sheets. Each becomes a drawing of its own: which one do you want?</p>
+      <select id="shPick" size="${Math.min(14, list.length)}" autofocus aria-label="Sheet">${list.map(o => `<option value="${o.i}"${o.i === i ? ' selected' : ''}>${'&nbsp;'.repeat(4 * Math.min(o.s.depth, 8))}${o.s.depth ? esc(o.s.name || 'Subsystem') : 'Top level'} (${many(o.s.parts, 'part')})</option>`).join('')}</select>
+      <div class="foot"><button value="">Cancel</button><button value="ok" class="primary">Import</button></div>`, (form, dlg) => {
+      const sel = form.querySelector('#shPick');
+      sel.onchange = () => { i = +sel.value; };
+      sel.ondblclick = () => dlg.close('ok');
+      sel.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); dlg.close('ok'); } };
+    });
+    return v === 'ok' ? i : -1;
+  }
+  // What was imported, and what to look at. True: symbol files are to be added.
+  async function tellImport(r, file, kind, say) {
+    const L = [], names = (a, n) => a.slice(0, n).map(s => `<b>${esc(s)}</b>`).join(', ') + (a.length > n ? ` and ${a.length - n} more` : '');
+    const missing = [...new Set(r.missing || [])], n = r.boxes.length, one = n === 1;
+    if (missing.length) L.push(`${one ? `${names(missing, 1)} is drawn as a box` : `${n} parts are drawn as boxes: ${names(missing, 8)}`}, with ${one ? 'its' : 'their'} connections worked out from where the wires end: <b>check them</b>. ${missing.length === 1 ? 'The symbol is a file' : 'The symbols are files'} of LTspice’s (${missing.length === 1 ? esc(missing[0]) + '.asy' : '.asy'}), not part of the schematic. Add ${missing.length === 1 ? 'it' : 'them'} to have the real outline, pins and pin names; LTspice keeps ${missing.length === 1 ? 'it' : 'them'} below <code>%LOCALAPPDATA%\\LTspice\\lib\\sym</code>.`);
+    else if (n) L.push(`${one ? 'A part has' : n + ' parts have'} no symbol here and ${one ? 'is' : 'are'} drawn as a box: ${names(r.boxes, 8)}.`);
+    if (missing.length && r.open) L.push(`${many(r.open, 'wire end')} could not be given to a part and ${r.open === 1 ? 'leads' : 'lead'} nowhere.`);
+    if (r.off) L.push(`${many(r.off, 'component')} ${r.off === 1 ? 'is' : 'are'} commented out in the model and drawn in grey.`);
+    const misfit = r.misfit || [];
+    if (misfit.length) L.push(`${names(misfit.map(s => s + '.asy'), 5)} ${misfit.length === 1 ? 'does' : 'do'} not fit the wires here (another version of the symbol?) and ${misfit.length === 1 ? 'was' : 'were'} left out.`);
+    if (say.bad.length) L.push(`${names(say.bad, 5)} ${say.bad.length === 1 ? 'is not an LTspice symbol and was' : 'are not LTspice symbols and were'} left out.`);
+    if (say.unused.length && missing.length) L.push(`${names(say.unused, 5)} ${say.unused.length === 1 ? 'is' : 'are'} not used by this schematic.`);
+    if (r.joined) L.push(`<b>Check the wires:</b> in ${many(r.joined, 'place')} wires run on top of each other that are not connected in ${kind === 'plecs' ? 'PLECS' : 'LTspice'}, but are in this drawing.`);
+    if (r.split) L.push(`<b>Check the wires:</b> ${many(r.split, 'connection')} of the schematic ${r.split === 1 ? 'is' : 'are'} drawn in pieces.`);
+    const more = [r.directives ? `${many(r.directives, 'SPICE directive')} left out` : '', r.cut ? `${many(r.cut, 'part')} ${r.cut === 1 ? 'has' : 'have'} a long value that is not shown` : ''].filter(Boolean);
+    const rest = restOf(say.rest).slice(2);
+    if (!L.length) { UI.toast(`Imported ${file}: ${[many(r.parts, 'part'), ...more].join('. ')}.${rest ? ` ${rest}.` : ''}`, rest || r.cut ? 7000 : 5000); return false; }
+    for (const t of more) L.push(t + '.');
+    if (rest) L.push(esc(rest) + '.');
+    const v = await UI.dialog(`<h2>Imported ${esc(file)}</h2><p>${many(r.parts, 'part')}.</p><ul class="notes">${L.map(s => `<li>${s}</li>`).join('')}</ul>
+      <div class="foot">${missing.length ? '<button value="asy">Add symbol files …</button>' : ''}<button value="" class="primary">OK</button></div>`);
+    return v === 'asy';
   }
   function newDoc() {
     const s = UI.settings, d = M.newDoc();
@@ -467,12 +578,15 @@
     E.load(newDoc(), '');
     title();
   }
-  // A dropped file: drawings open, pictures are inserted.
-  async function dropped(file) {
-    if (/\.json$/i.test(file.name)) { if (await confirmDiscard()) openFile(file); return; }
-    if (/\.svg$/i.test(file.name)) {
-      const t = await file.text();
-      if (t.includes('schematic-editor-data')) { if (await confirmDiscard()) openFile(file); return; }
+  // Dropped files: drawings open, PLECS and LTspice schematics are imported (with the symbol files dropped with them),
+  // a picture is inserted.
+  async function dropped(files) {
+    if (files.some(foreign)) { if (await confirmDiscard()) await importFiles(files); return; }
+    const file = files.find(f => !isSym(f));
+    if (!file) { if (files.length) symbolAlone(files[0]); return; }
+    if (/\.json$/i.test(file.name) || (/\.svg$/i.test(file.name) && (await file.text()).includes('schematic-editor-data'))) {
+      if (await confirmDiscard()) openFile(file, null, others(files, file));
+      return;
     }
     UI.addImageFile(file);
   }
@@ -542,7 +656,7 @@
     E.on('toast', msg => { if (said) said.remove(); said = UI.toast(msg, 3500); });       // what the editor says (locked, grouped, nothing to group …)
     E.on('dirty', title);
     E.on('file', title);
-    E.on('dropFile', dropped);
+    E.on('dropFiles', dropped);
     E.on('storageFull', () => UI.toast('This drawing is too large for the automatic backup (big pictures?). Save it to a file.', 7000));
     // the last drawing (autosaved), or a new one
     let restored = false, restoredAt = 0;

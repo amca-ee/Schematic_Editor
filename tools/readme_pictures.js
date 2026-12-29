@@ -3,7 +3,8 @@
 //     node tools/readme_pictures.js
 //
 // docs/pictures/: the editor window, the steps of a first drawing (the examples in the palette, an example before and
-// after a part of it is moved, its wires following; the export dialog). docs/examples/: each of the sheet's examples, exported by the editor as PNG on
+// after a part of it is moved, its wires following; the export dialog), and the tests' own PLECS and LTspice schematics
+// as they are imported. docs/examples/: each of the sheet's examples, exported by the editor as PNG on
 // white, as Export > PNG > The drawing only writes it; and the sheet's other drawings, a page per palette group, named.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -56,6 +57,21 @@ const DPI = 200;            // the examples: 600 to 800 pixels across
       return btoa(s);
     }, DPI);
     fs.writeFileSync(path.join(EXAMPLES, ex.id + '.png'), Buffer.from(b64, 'base64'));
+  }
+
+  // ------------------------------------------------------------ a PLECS and an LTspice schematic, imported
+  for (const [file, out] of [['buck.plecs', 'import-plecs.png'], ['buck.asc', 'import-ltspice.png']]) {
+    const text = fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', file), 'utf8');
+    const b64 = await page.evaluate(async ([text, plecs, dpi]) => {
+      const E = SE.ed, o = { lib: E.lib.byId, sha: E.lib.meta.sha, base: SE.model.newDoc() };
+      const { doc } = plecs ? SE.importer.plecs(text).build(0, o) : SE.importer.ltspice(text, o);
+      const { blob } = await SE.exporter.png(doc, { scope: 'drawing', margin: 3, background: 'white', dpi });
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(s);
+    }, [text, file.endsWith('.plecs'), DPI]);
+    fs.writeFileSync(path.join(PICS, out), Buffer.from(b64, 'base64'));
   }
 
   // ------------------------------------------------------------ the drawings, a page per palette group
@@ -140,5 +156,5 @@ const DPI = 200;            // the examples: 600 to 800 pixels across
 
   await browser.close();
   if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-  console.log(`${list.length} examples in ${path.relative(ROOT, EXAMPLES)}; the editor, four steps and ${drawingPages.length} pages of drawings in ${path.relative(ROOT, PICS)}`);
+  console.log(`${list.length} examples in ${path.relative(ROOT, EXAMPLES)}; the editor, four steps, two imports and ${drawingPages.length} pages of drawings in ${path.relative(ROOT, PICS)}`);
 })().catch(e => { console.error(e); process.exit(1); });
