@@ -517,7 +517,7 @@ test('the colour row shows the colour in use after the picker and after More col
       const on = getComputedStyle(w.querySelector('.sw.on')), off = getComputedStyle(w.querySelector('.sw:not(.on)'));
       return [m.width, m.height, on.borderTopColor === off.borderTopColor, on.boxShadow !== 'none'];
     });
-    assert.deepEqual(look, [20, 20, true, true]);
+    assert.deepEqual(look, [18, 18, true, true]);
     // an arrow's row on its label's line: Lines, Voltage, Current, then More colours (Current 2 and 3 under it)
     await put(page, [{ t: 'arrow', id: 'A1', a: [0, 12], b: [6, 12] }]);
     await page.evaluate(() => SE.ed.select(['A1']));
@@ -930,6 +930,52 @@ test('a picture that holds both a later version\'s logo and a file is drawn, and
     assert.equal(await page.inputValue('textarea.inplace'), 'Input voltage');
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => SE.model.byId(SE.ed.doc, 'T1').text), 'Input\u000bvoltage', 'nothing typed: nothing changed');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('a box\'s colours: line, fill and text each under its own heading, an open palette in a box of its own that says whose it is, every row on one line beside a scrollbar', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.setViewportSize({ width: 1280, height: 1400 });
+    const b = { t: 'box', x: 0, y: 0, w: 10, h: 6, stroke: '@line', fill: '#FBF5F0', text: 'A' };
+    await put(page, [{ ...b, id: 'B' }, { ...b, id: 'C', x: 14, form: 'ellipse', keep: true }, { t: 'text', id: 'T', x: 0, y: 10, text: 'x' }]);
+    // [heading, the label or aria-label of what is under it]
+    const layout = id => page.evaluate(i => {
+      SE.ed.select([i]);
+      const out = [];
+      for (const n of document.querySelectorAll('#props h4, #props .row, #props .chk')) {
+        if (n.tagName === 'H4') { out.push([n.textContent]); continue; }
+        const w = n.querySelector('.swatches');
+        out[out.length - 1].push(w ? w.getAttribute('aria-label') : (n.matches('.chk') ? n : n.querySelector('label')).textContent.trim().split(' (')[0]);
+      }
+      return out.filter(x => !['Label', 'Text', 'Arrange'].includes(x[0]));
+    }, id);
+    assert.deepEqual(await layout('C'), [['Shape', 'Type', 'Width', 'Height', 'Keep the proportions'], ['Line', 'Line colour', 'Line width', 'Dashed'], ['Fill', 'Fill colour'], ['Text style', 'Text colour', 'Size', 'Font']]);
+    assert.deepEqual((await layout('B'))[0], ['Shape', 'Type', 'Width', 'Height', 'Keep the proportions', 'Corners']);
+    assert.deepEqual(await layout('T'), [['Text style', 'Text colour', 'Size', 'Font']]);
+    // all three palettes open: each in its box, captioned, under its own row; the label on the line of the swatches
+    await page.evaluate(() => { SE.ed.doc.scheme = 'amca'; SE.ed.changed('test'); SE.ed.select(['B']); });
+    for (const k of ['stroke', 'fill', 'color']) await page.click(`#props [data-color="${k}"] .more`);
+    const rows = await page.evaluate(() => [...document.querySelectorAll('#props .swatches[data-color]')].map(w => {
+      const R = n => n.getBoundingClientRect(), pal = w.querySelector('.pal'), row = w.closest('.row'), label = R(row.querySelector('label')), sw = R(w.querySelector('.sw'));
+      const next = row.nextElementSibling, inBox = [...pal.children].every(n => { const r = R(n), p = R(pal); return r.left > p.left && r.right < p.right && r.top > p.top && r.bottom < p.bottom; });
+      return { cap: pal.querySelector('.cap').textContent, level: Math.abs((label.top + label.bottom) / 2 - (sw.top + sw.bottom) / 2) < 2, inBox, framed: parseFloat(getComputedStyle(pal).borderTopWidth) > 0,
+        left: Math.round(R(pal).left - label.left), apart: Math.round((next ? R(next).top : 1e4) - R(pal).bottom) >= 10 };
+    }));
+    assert.deepEqual(rows, ['line', 'fill', 'text'].map(k => ({ cap: `More ${k} colours`, level: true, inBox: true, framed: true, left: 0, apart: true })));
+    // closed again, a palette colour in use beside the roles, as narrow as with a scrollbar: still one line each
+    const pick = await page.evaluate(() => [...document.querySelectorAll('#props [data-color="stroke"] .pal .sw')][5].dataset.v);
+    for (const k of ['stroke', 'fill', 'color']) {
+      await page.click(`#props [data-color="${k}"] .pal [data-v="${pick}"]`);
+      await page.click(`#props [data-color="${k}"] .more`);
+    }
+    const lines = await page.evaluate(() => {
+      document.getElementById('props').style.paddingRight = '29px';
+      return [...document.querySelectorAll('#props .swatches[data-color]')].map(w => { const k = [...w.children].filter(n => n.offsetParent && !n.matches('.sep')).map(n => n.getBoundingClientRect().top); return [!!w.querySelector('.palcur'), new Set(k.map(Math.round)).size]; });
+    });
+    assert.deepEqual(lines, [[true, 1], [true, 1], [true, 1]]);
+    assert.deepEqual([(await item(page, 'B')).stroke, (await item(page, 'B')).fill, (await item(page, 'B')).color], [pick, pick, pick]);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

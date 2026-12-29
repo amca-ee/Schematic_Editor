@@ -142,7 +142,7 @@ test('a double-click inside a box (where its text goes) edits its text; on a par
     await page.keyboard.press('Escape');
     // a band drawn inside the box round the part selects the part
     await page.evaluate(() => SE.ed.select([]));
-    const p = await screen(page, 28, 32), q = await screen(page, 37, 44);
+    const p = await screen(page, 27.5, 32), q = await screen(page, 37, 44);     // (the part is from 28 to 36)
     await page.mouse.move(p[0], p[1]); await page.mouse.down();
     await page.mouse.move(q[0], q[1], { steps: 5 }); await page.mouse.up();
     assert.deepEqual(await page.evaluate(() => [...SE.ed.sel]), ['R'], 'the band selects what it holds');
@@ -269,10 +269,11 @@ test('Enter places a symbol armed from the keys in the middle of the view, on th
     await page.keyboard.press('Enter');
     assert.equal(await page.evaluate(() => SE.ed.tool), 'place');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'canvas');
-    const mid = await page.evaluate(() => {
+    const exact = await page.evaluate(() => {
       const r = document.getElementById('canvas').getBoundingClientRect(), v = SE.ed.view;
-      return [Math.round((v.x + r.width / 2 / v.s) / SE.G), Math.round((v.y + r.height / 2 / v.s) / SE.G)];
+      return [(v.x + r.width / 2 / v.s) / SE.G, (v.y + r.height / 2 / v.s) / SE.G];
     });
+    const mid = exact.map(Math.round);
     await page.keyboard.press('Enter');
     const parts = await page.evaluate(() => SE.ed.doc.items.filter(i => i.t === 'part').map(p => ({ id: p.id, x: p.x, y: p.y, name: p.name })));
     assert.equal(parts.length, 1, 'placed');
@@ -292,7 +293,7 @@ test('Enter places a symbol armed from the keys in the middle of the view, on th
     await page.keyboard.press('Enter');
     const logo = await page.evaluate(() => { const it = SE.ed.doc.items.find(i => i.t === 'image'); return it && { id: it.id, c: [it.x + it.w / 2, it.y + it.h / 2] }; });
     assert.ok(logo, 'the logo placed');
-    assert.ok(Math.hypot(logo.c[0] - mid[0], logo.c[1] - mid[1]) < 0.5, `by its middle: ${logo.c} vs ${mid}`);
+    assert.ok(Math.hypot(logo.c[0] - exact[0], logo.c[1] - exact[1]) < 0.2, `by its middle: ${logo.c} vs ${exact}`);
     assert.deepEqual(await page.evaluate(() => [...SE.ed.sel]), [logo.id]);
     // a click still places where it is clicked
     await page.focus('#search');

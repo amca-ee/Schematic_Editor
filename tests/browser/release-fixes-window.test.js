@@ -46,6 +46,7 @@ test('the summary of a selection of many kinds is all there: on two lines, and i
       E.addItem({ t: 'text', x: 4, y: -6, text: 'a text' });
       E.addItem({ t: 'arrow', a: [0, -10], b: [8, -10] });
       E.addItem({ t: 'box', x: 20, y: -12, w: 8, h: 4 });
+      E.addItem({ t: 'box', form: 'ellipse', x: 20, y: -20, w: 8, h: 4 });
       E.addItem({ t: 'image', src: PNG, x: 32, y: -12, w: 4, h: 4, name: 'p.png' });
       E.select(E.doc.items.map(i => i.id));
     }, PNG);
@@ -53,7 +54,7 @@ test('the summary of a selection of many kinds is all there: on two lines, and i
       const n = document.querySelector('#props h3 + .sub');
       return { text: n.textContent, title: n.title, whole: [...n.querySelectorAll('span')].every(x => x.getClientRects().length === 1), cut: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1, lines: Math.round(n.clientHeight / parseFloat(getComputedStyle(n).lineHeight)) };
     });
-    assert.match(sub.text, /^\d+ parts, \d+ wires, 1 arrow, 1 text, 1 box, 1 picture$/);
+    assert.match(sub.text, /^\d+ parts, \d+ wires, 1 arrow, 1 text, 1 box, 1 shape, 1 picture$/);
     assert.equal(sub.title, sub.text, 'the tooltip has all of it');
     assert.equal(sub.cut, false, 'nothing cut off');
     assert.equal(sub.lines, 2);

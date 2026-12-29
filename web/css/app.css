@@ -185,7 +185,7 @@ html.dragging #emptyHint button { pointer-events: none; }     /* a symbol droppe
 #status .lib.new::before { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: currentColor; vertical-align: middle; }
 
 /* ------------------------------------------------------------ properties */
-#props { width: 280px; flex: none; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 12px 14px 24px; }
+#props { width: 312px; flex: none; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 12px 14px 24px; }
 #props h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
 #props h3 + .sub { margin: -6px 0 8px; }
 .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -215,25 +215,32 @@ p.latex { margin: 2px 0 6px; }
 
 /* colours: the roles that suit the item, then More colours (the scheme's palette) and any colour, all as round swatches;
    one tab stop for each row (the arrow keys move along it) */
-.swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .row .swatches { flex: 1; min-width: 0; }
-.sw { width: 20px; height: 20px; flex: none; border-radius: 50%; border: 1px solid rgba(127,127,127,.5); padding: 0; cursor: pointer; }
-#props .sw, dialog .sw, #props .swatches .more, dialog .swatches .more { height: 20px; }
+/* the label on the line of the swatches, not in the middle of the palette opened under them */
+.row:has(> .swatches) { align-items: flex-start; padding: 4px 0; }
+.row:has(> .swatches) > label:first-child { line-height: 18px; }
+.sw { width: 18px; height: 18px; flex: none; border-radius: 50%; border: 1px solid rgba(127,127,127,.5); padding: 0; cursor: pointer; }
+#props .sw, dialog .sw, #props .swatches .more, dialog .swatches .more { height: 18px; }
 .sw:hover { filter: brightness(1.08); }
 /* selected: a ring (not the accent of a pressed button); focused: the accent outline */
-.sw.on, .sw[aria-pressed="true"] { outline: none; border-color: rgba(127,127,127,.5); box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ink); }
+.sw.on, .sw[aria-pressed="true"] { outline: none; border-color: rgba(127,127,127,.5); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--ink); }
 .sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .sw.none { background: linear-gradient(135deg, transparent 44%, #e01b24 44%, #e01b24 56%, transparent 56%), #fff; }
 .swatches .sep { width: 1px; height: 14px; background: var(--line); flex: none; margin: 0 2px; }
-.swatches .pal { display: none; flex-basis: 100%; flex-wrap: wrap; gap: 4px; padding-top: 2px; }
+/* the palette under its row, in a box as wide as the panel: apart from the rows around it (102px: the label and its gap) */
+.swatches .pal { display: none; flex: none; width: calc(100% + 102px); margin: 4px 0 0 -102px; flex-wrap: wrap; gap: 6px; padding: 7px 9px 9px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.swatches .pal .cap { flex: 0 0 100%; color: var(--muted); font-size: 11.5px; line-height: 1.3; }
+.swatches .pal .sw.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--ink); }
 .swatches.open .pal { display: flex; }
-.swatches .more { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid var(--field);
+.swatches .more { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1px solid var(--field);
   background: var(--panel); color: var(--muted); font-size: 12px; line-height: 1; }
 .swatches.open .more { background: var(--tint); color: var(--accent); border-color: var(--accent); }
 /* any colour: the native picker as a round swatch */
-.swatches .any { position: relative; width: 20px; height: 20px; flex: none; border-radius: 50%; overflow: hidden; border: 1px solid rgba(127,127,127,.5);
+.swatches .any { position: relative; width: 18px; height: 18px; flex: none; border-radius: 50%; overflow: hidden; border: 1px solid rgba(127,127,127,.5);
   background: conic-gradient(#e01b24, #f6d32d, #33d17a, #3584e4, #9141ac, #e01b24); }
-.swatches .any.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ink); }
+.swatches .any.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--ink); }
 .swatches .any input { position: absolute; inset: -6px; width: 32px; height: 32px; padding: 0; border: 0; opacity: 0; cursor: pointer; }
 .swatches .any i { position: absolute; inset: 4px; border-radius: 50%; border: 1px solid rgba(127,127,127,.6); pointer-events: none; }
 .swatches .any:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }

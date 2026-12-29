@@ -320,7 +320,8 @@
     const cur = SE.schemes.color(doc, value && value !== 'none' ? value : null, opts.dflt || '#000000') || '#000000';
     const any = !!v && !known && v[0] === '#';
     s += `<label class="any${any ? ' on' : ''}" title="Any colour${any ? ` (${esc(value)})` : ''}"><input type="color" value="${hex6(cur)}" data-any="1" aria-label="Any colour" tabindex="-1"><i style="background:${hex6(cur)}"></i></label>`;
-    if (!opts.open) s += `<div class="pal">${palette()}</div>`;
+    // (its caption says whose colours these are, where several palettes are open)
+    if (!opts.open) s += `<div class="pal"><span class="cap">More ${esc((opts.label || 'Colour').toLowerCase())}s</span>${palette()}</div>`;
     return s + '</div>';
   }
   UI.colorRow = colorRow;
@@ -582,17 +583,19 @@
     // turns, mirrors and the lock, for parts and graphics
     if (types.has('part') || types.has('shape') || items.some(i => i.form === 'triangle')) s += '<h4>Arrange</h4>' + arrangeRow() + stackRow();
     else s += '<h4>Arrange</h4>' + stackRow();
-    let ap = '';                         // colours, size and lines: under Appearance
+    // Colours, size and lines: under Appearance. A box or shape has three colours: its line and its fill have a section
+    // each, and the colour of its text goes with the text's style.
+    let ap = '', line = '', fill = '', style = '';
     if (t === 'box') {
       const form = items.every(i => (i.form || '') === (it.form || '')) ? it.form || '' : null;
-      ap += row('Shape', sel('box.form', form == null ? '*' : form, (form == null ? [['*', 'Several']] : FORMS.some(x => x[0] === form) ? [] : [[form, 'Rectangle (a later version\'s shape)']]).concat(FORMS)));
+      ap += row('Type', sel('box.form', form == null ? '*' : form, (form == null ? [['*', 'Several']] : FORMS.some(x => x[0] === form) ? [] : [[form, 'Rectangle (a later version\'s shape)']]).concat(FORMS)));
       if (one) {
         ap += row('Width', `<input type="number" data-k="box.w" value="${+(it.w * G).toFixed(1)}" step="0.5" min="0.5">` + unit('mm'));
         ap += row('Height', `<input type="number" data-k="box.h" value="${+(it.h * G).toFixed(1)}" step="0.5" min="0.5">` + unit('mm'));
       }
       ap += chk('box.keep', items.every(i => i.keep), 'Keep the proportions');
-      ap += row('Line', colorRow('stroke', it.stroke || '@line', { none: true, roles: ROLES_FOR.line, label: 'Line colour' }));
-      ap += row('Fill', colorRow('fill', it.fill || 'none', { none: true, noneTitle: 'None (transparent)', roles: ROLES_FOR.fill, label: 'Fill colour' }));
+      line += row('Colour', colorRow('stroke', it.stroke || '@line', { none: true, roles: ROLES_FOR.line, label: 'Line colour' }));
+      fill += row('Colour', colorRow('fill', it.fill || 'none', { none: true, noneTitle: 'None (transparent)', roles: ROLES_FOR.fill, label: 'Fill colour' }));
     }
     // colour
     const coloured = items.filter(i => !asPicture(i));
@@ -602,11 +605,11 @@
       const dflt = c0.t === 'arrow' ? (c0.kind === 'voltage' ? '@voltage' : c0.kind === 'current' ? '@current' : '@line') : c0.t === 'image' ? '#3263CD' : '@line';
       const amca = SE.schemes.SCHEMES.amca;
       const brand = t === 'image' ? { palette: amca.palette, names: amca.names, open: true } : {};
-      const label = t === 'box' ? 'Text colour' : 'Colour';
       const types = new Set(coloured.map(i => i.t));
       // at most three roles beside the label, so the row fits on its line (an arrow with a part: the rest under More)
       const roles = rolesFor(types), more = roles.slice(3).concat(types.has('arrow') ? MORE_FOR.arrow : []);
-      ap += row(label, colorRow('color', cur || (coloured.length === 1 ? dflt : null), Object.assign({ dflt, roles: roles.slice(0, 3), more, label }, brand)));
+      const c = row('Colour', colorRow('color', cur || (coloured.length === 1 ? dflt : null), Object.assign({ dflt, roles: roles.slice(0, 3), more, label: t === 'box' || t === 'text' ? 'Text colour' : 'Colour' }, brand)));
+      if (t === 'box' || t === 'text') style += c; else ap += c;
       if (t === 'image') ap += '<p class="hint">The Amca brand colours (hover for their names). The wordmark comes in Royal Blue, Midnight Moon, Dusk Red, Aero Teal and Cloud White.</p>';
     }
     // a part's label: as the part (it follows the part's colour), or another colour
@@ -629,23 +632,24 @@
       ap += row(sized.length < items.length ? 'Size of parts' : 'Size', `<input type="number" data-k="size" value="${sv ? +(sv * 100).toFixed(1) : ''}" step="25" min="0" data-lo="10" max="800" placeholder="100">` + unit('%')
         + (sized.some(i => (i.s || 1) !== 1) ? ' <button type="button" class="link" data-act="stdSize">Standard size</button>' : ''));
     }
-    // lines
-    if (items.some(i => i.t === 'wire' || i.t === 'arrow' || i.t === 'box')) {
-      ap += chk('dash', items.every(i => i.dash), 'Dashed (as the sheet\'s control lines)');
-    }
     // line width: wires and arrows (it.w), boxes and parts (it.sw); empty = the drawing's
     const lined = items.filter(i => i.t !== 'text' && i.t !== 'image');
     if (lined.length) {
       const lw = i => (i.t === 'wire' || i.t === 'arrow') ? i.w : i.sw;
       const same = lined.every(i => lw(i) === lw(lined[0]));
       const dflt = lined.every(i => i.t === 'part' || i.t === 'shape') ? (E.doc.symbolLineWidth || SE.STYLE.stroke) : E.doc.lineWidth;
-      ap += row('Line width', `<input type="number" list="lineWidths" data-k="line" value="${same && lw(lined[0]) ? f(lw(lined[0])) : ''}" step="0.05" min="0.05" max="3" placeholder="${f(dflt)}" title="Empty: the drawing's width (${f(dflt)} mm)">` + unit('mm'));
+      line += row('Line width', `<input type="number" list="lineWidths" data-k="line" value="${same && lw(lined[0]) ? f(lw(lined[0])) : ''}" step="0.05" min="0.05" max="3" placeholder="${f(dflt)}" title="Empty: the drawing's width (${f(dflt)} mm)">` + unit('mm'));
     }
-    if (ap) s += '<h4>Appearance</h4>' + ap;
+    // lines
+    if (items.some(i => i.t === 'wire' || i.t === 'arrow' || i.t === 'box')) {
+      line += chk('dash', items.every(i => i.dash), 'Dashed (as the sheet\'s control lines)');
+    }
+    if (t === 'box') s += '<h4>Shape</h4>' + ap + '<h4>Line</h4>' + line + '<h4>Fill</h4>' + fill;
+    else if (ap || line) s += '<h4>Appearance</h4>' + ap + line;
     // text
     if (items.some(i => i.t !== 'wire' && i.t !== 'image' && i.t !== 'shape')) {
       const fs = items.every(i => i.fs === it.fs) ? it.fs : null;
-      s += '<h4>Text style</h4>';
+      s += '<h4>Text style</h4>' + style;
       s += row('Size', `<input type="number" data-k="fs.pt" value="${fs ? +pt(fs).toFixed(2) : ''}" step="0.5" min="3" max="72" placeholder="${+pt(E.doc.font.size).toFixed(1)}" title="Empty: the drawing's size">` + unit('pt'));
       s += row('Font', sel('ff', items.every(i => i.ff === it.ff) ? (it.ff || '') : '', fontOptions(it.ff, 'As the drawing')));
       s += fontsLacked(items.map(i => i.ff));
